@@ -143,6 +143,9 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
                 com.wangzan101.mika.settings.KeystoreKeyCipher("mika-wechat-account")))
     }
 
+    /** WeMika mobile customer-service CRM and guarded WeChat monitor domain. */
+    val wemika by lazy { com.wangzan101.mika.wemika.WemikaRuntime(filesDir) }
+
     /** 本机授权的主屏唤醒/解锁；电脑连接和无人值守定时任务共用同一条确定性流程。 */
     val deviceAccess by lazy { com.wangzan101.mika.device.AndroidDeviceAccess(this) { phone.hub.shell.value } }
 

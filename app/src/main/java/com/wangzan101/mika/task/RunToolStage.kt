@@ -205,6 +205,7 @@ internal suspend fun TaskRun.assembleTools(a: RunAssembly, m: RunModels, ph: Run
         wechatOwner = if (provenance.origin == RunOrigin.Ui && !conditionCheck && explicitWechatOwnerRequest(goal)) {
             AndroidWechatOwnerPort(service.application as MikaApp, key)
         } else null,
+        wemikaDomain = (service.application as MikaApp).wemika.domain,
         mcpServers = mcpEndpoints(),
         // 仅用户明确配置并启用时提供通用搜索;否则继续用浏览器搜索。
         webSearch = com.wangzan101.mika.settings.WebSearchSettings.get(service).service(),
