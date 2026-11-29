@@ -755,7 +755,11 @@ private suspend fun scrollTimeline(app: MikaApp, service: ScreenAccessibility, f
 }
 
 private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
-    if (frame.windowId != detail.windowId || parseDetail(frame, detail.target)?.identity != detail.identity) return null
+    // The open popup can cover the timestamp. Retain the previously verified action row and post identity.
+    if (frame.windowId != detail.windowId || !frame.hasAuthor(detail.target) ||
+        frame.lines.none(::isDetailComposer) ||
+        (!frame.hasDetailHeader() && frame.dots.none { abs(it.second - detail.dateLine.y) <= 18 }) ||
+        frame.lines.none { it.y < detail.dateLine.y - 12 && sameTitle(it.text, detail.post.title) }) return null
     val popup = frame.menuBands.firstOrNull { abs((it.first + it.last) / 2 - detail.dateLine.y) <= 35 }
     val row = frame.lines.filter { abs(it.y - detail.dateLine.y) <= 34 && (popup == null || it.y in popup) }
     val comments = row.filter { menuControlText(it.text) in commentLabels && it.x in 555..890 }
