@@ -91,4 +91,51 @@ class WemikaMomentsArchiveTest {
         assertEquals(mapOf("2026-11" to 5, "2026-10" to 2), second.countsByMonth)
         assertTrue(second.posts.any { it == related })
     }
+
+    @Test
+    fun combinesListAndDetailWithDifferentCaptionsWhenMediaEvidenceIsUnique() {
+        val directory = tmp.newFolder()
+        val archive = WemikaMomentsArchive(directory, clock)
+        val listPost = WemikaMomentPost(date, "春季活动通知🐧…", "video", complete = false)
+        val detail = listPost.copy(title = "春季活动通知🎉，欢迎报名", publishedTime = "16:19", liked = true,
+            complete = true, mediaSource = "测试视频号")
+
+        archive.save(contact, listOf(listPost))
+        archive.save(contact, listOf(listPost.copy(mediaSource = "测试视频号"), detail))
+        archive.save(contact, listOf(detail.copy(liked = null, mediaSource = null)))
+
+        val review = requireNotNull(WemikaMomentsArchive(directory, clock).review(contact))
+        assertEquals(listOf(detail), review.posts)
+        assertEquals(1, review.count7d)
+        assertEquals(mapOf("2026-11" to 1), review.countsByMonth)
+    }
+
+    @Test
+    fun ambiguousVideoCaptionDoesNotAddAnotherPostOrMergeKnownPostingTimes() {
+        val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+        val listPost = WemikaMomentPost(date, "春季活动通知🐧整理", "video", mediaSource = "测试视频号")
+        val first = listPost.copy(title = "春季活动通知🎉，上午安排", publishedTime = "08:30", complete = true)
+        val second = first.copy(title = "春季活动通知🌟，下午安排", publishedTime = "14:10")
+        val review = archive.save(contact, listOf(listPost, first, second))
+        assertEquals(listOf(first, second, listPost).toSet(), review.posts.toSet())
+        assertEquals(2, review.confirmedCount)
+        assertEquals(2, review.count7d)
+    }
+
+    @Test
+    fun differentSourcesDaysKindsAndShortPrefixesStaySeparate() {
+        val listPost = WemikaMomentPost(date, "春季活动通知🐧…", "video", complete = false, mediaSource = "测试视频号")
+        val detail = listPost.copy(title = "春季活动通知🎉，上午安排", publishedTime = "08:30", complete = true)
+        val nonmatches = listOf(
+            detail.copy(mediaSource = null),
+            detail.copy(mediaSource = "另一个测试视频号"),
+            detail.copy(date = "2026-11-28"),
+            detail.copy(kind = "link"),
+            detail.copy(title = "春季活动报名链接"),
+        )
+        for (nonmatch in nonmatches) {
+            val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+            assertEquals(2, archive.save(contact, listOf(listPost, nonmatch)).confirmedCount)
+        }
+    }
 }
