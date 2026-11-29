@@ -83,6 +83,53 @@ class WemikaDomain(
     fun resolvePerson(query: String): WemikaContact? = contacts.find(query)
 
     @Synchronized
+    fun resolveChannelContact(account: CrmAccount): WemikaContact? =
+        contacts.list().firstOrNull { it.channelAccount(account) != null }
+
+    /** Records an observed inbound message or a delivered reply without generating or sending anything. */
+    @Synchronized
+    fun recordChannelMessage(account: CrmAccount, message: IncomingMessage): MessageInsertResult {
+        require(account.channel.isNotBlank() && account.externalId.isNotBlank() && account.conversationId.isNotBlank()) {
+            "Channel identity and conversation ID are required"
+        }
+        require(message.direction == MessageDirection.PEER || message.direction == MessageDirection.SELF) {
+            "Channel history accepts only peer messages and delivered replies"
+        }
+        val contact = resolveChannelContact(account) ?: createChannelContact(account)
+        val binding = checkNotNull(contact.channelAccount(account))
+        return conversations.append(message.copy(target = contact.displayName, conversationId = binding.conversationId))
+    }
+
+    @Synchronized
+    fun channelHistory(account: CrmAccount, limit: Int = 12): List<StoredMessage> {
+        val binding = resolveChannelContact(account)?.channelAccount(account) ?: return emptyList()
+        return conversations.list(binding.conversationId, limit).sortedBy { it.occurredAt }
+    }
+
+    private fun WemikaContact.channelAccount(account: CrmAccount): CrmAccount? = accounts.firstOrNull {
+        it.channel == account.channel && it.externalId == account.externalId
+    }
+
+    private fun createChannelContact(account: CrmAccount): WemikaContact {
+        val suggestedName = account.displayName.trim().ifBlank { "微信客服" }
+        var displayName = suggestedName
+        var suffix = 2
+        while (contacts.find(displayName) != null) {
+            displayName = "$suggestedName ($suffix)"
+            suffix++
+        }
+        val now = clock.now()
+        return contacts.save(WemikaContact(
+            personId = WemikaIds.personId("channel:${account.channel}:${account.externalId}"),
+            displayName = displayName,
+            accounts = listOf(account),
+            policy = ContactPolicy(displayName, scheduledEnabled = false, autoReplyEnabled = false),
+            createdAt = now,
+            updatedAt = now,
+        ))
+    }
+
+    @Synchronized
     fun mergeAccounts(primaryTarget: String, secondaryTarget: String, alias: String = ""): MergeResult =
         contacts.merge(primaryTarget, secondaryTarget, alias).also {
             events.append("crm_accounts_merged", it.primary.displayName, mapOf("merged" to it.merged.toString()))

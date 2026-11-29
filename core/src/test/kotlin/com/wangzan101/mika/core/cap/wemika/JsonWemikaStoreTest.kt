@@ -7,6 +7,7 @@ import com.wangzan101.mika.core.run.RunSpec
 import com.wangzan101.mika.core.tool.FakeScreen
 import com.wangzan101.mika.core.tool.execute
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -18,11 +19,113 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JsonWemikaStoreTest {
+    @Test
+    fun channelHistorySurvivesReloadAndKeepsMergedAccountsSeparate() {
+        val dir = Files.createTempDirectory("wemika-channel").toFile()
+        try {
+            val file = File(dir, "crm-state.json")
+            val store = JsonWemikaStore(file)
+            val now = Instant.parse("2026-11-16T02:00:00Z")
+            val domain = historyDomain(store, now)
+            val account = CrmAccount("acc-1", "wechat-ilink", "hash-1", "ilink-1", displayName = "测试客服")
+            val otherAccount = account.copy(accountId = "acc-2", externalId = "hash-2", conversationId = "ilink-2")
+            val local = domain.enrollContact(account.displayName)
+            assertTrue(domain.channelHistory(account).isEmpty())
+
+            fun turn(id: String, direction: MessageDirection, text: String, secondsAgo: Long) = IncomingMessage(
+                target = "untrusted display name",
+                conversationId = "volatile thread",
+                messageId = id,
+                direction = direction,
+                text = text,
+                occurredAt = now.minusSeconds(secondsAgo),
+                source = account.channel,
+                timeMarker = id,
+            )
+
+            val turns = listOf(
+                turn("ilink-1:peer:m1", MessageDirection.PEER, "请发报价", 240),
+                turn("ilink-1:self:r1", MessageDirection.SELF, "请告诉我所需数量。", 180),
+                turn("ilink-1:peer:m2", MessageDirection.PEER, "请发报价", 60),
+                turn("ilink-1:self:r2", MessageDirection.SELF, "收到，我来核对方案。", 0),
+            )
+            turns.forEach { assertTrue(domain.recordChannelMessage(account, it).inserted) }
+            assertFalse(domain.recordChannelMessage(account, turns.first()).inserted)
+            val primary = requireNotNull(domain.resolveChannelContact(account))
+            assertNotEquals(local.personId, primary.personId)
+            assertFalse(primary.policy.scheduledEnabled)
+            assertFalse(primary.policy.autoReplyEnabled)
+            assertTrue(domain.monitorState(primary.displayName).pendingDraft == null)
+
+            val analysis = domain.analyzeContact(primary.displayName)
+            assertEquals(4, analysis.messageCount)
+            assertEquals(15, analysis.dimensions15.size)
+            val latency = analysis.dimensions15.single { it.key == "rlatency" }
+            assertEquals(0.5, latency.raw, 0.0001)
+            assertEquals(3, latency.sampleSize)
+
+            assertTrue(domain.recordChannelMessage(otherAccount, turn("ilink-2:peer:m1", MessageDirection.PEER, "其他会话", 0)).inserted)
+            val other = requireNotNull(domain.resolveChannelContact(otherAccount))
+            assertNotEquals(primary.personId, other.personId)
+            domain.mergeAccounts(primary.displayName, other.displayName)
+
+            val reloaded = historyDomain(JsonWemikaStore(file), now)
+            val renamed = account.copy(displayName = "新展示名", conversationId = "new-volatile-thread")
+            assertEquals(primary.personId, reloaded.resolveChannelContact(renamed)?.personId)
+            assertEquals(primary.personId, reloaded.resolveChannelContact(otherAccount)?.personId)
+            assertFalse(reloaded.recordChannelMessage(renamed, turns.first()).inserted)
+            val history = reloaded.channelHistory(renamed)
+            assertEquals(turns.map { it.messageId }, history.map { it.messageId })
+            assertEquals(turns.map { it.occurredAt }, history.map { it.occurredAt })
+            assertEquals(turns.map { it.text }, history.map { it.text })
+            assertTrue(history.all { it.target == primary.displayName && it.conversationId == account.conversationId })
+            assertEquals(turns.takeLast(2).map { it.messageId }, reloaded.channelHistory(renamed, limit = 2).map { it.messageId })
+            assertEquals("其他会话", reloaded.channelHistory(otherAccount).single().text)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedMessagePersistenceIsRetriableWithoutReopeningStore() {
+        val dir = Files.createTempDirectory("wemika-write-failure").toFile()
+        try {
+            val file = File(dir, "crm-state.json")
+            val store = JsonWemikaStore(file)
+            val message = IncomingMessage("测试客户", "wx-1", "m-1", text = "请发报价", occurredAt = Instant.EPOCH)
+            val blockedTemp = File(dir, "${file.name}.tmp")
+            assertTrue(blockedTemp.mkdir())
+            assertThrows(IOException::class.java) { store.append(message) }
+            assertTrue(store.list(message.conversationId).isEmpty())
+            assertTrue(blockedTemp.delete())
+            assertTrue(store.append(message).inserted)
+            assertEquals("m-1", JsonWemikaStore(file).list(message.conversationId).single().messageId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun historyDomain(store: JsonWemikaStore, now: Instant) = WemikaDomain(
+        contacts = store,
+        conversations = store,
+        monitorStates = store,
+        replyGenerator = object : WemikaReplyGenerator {
+            override fun generate(contact: WemikaContact, incoming: IncomingMessage) = error("History recording generated a reply")
+        },
+        outbound = object : WemikaOutboundSender {
+            override fun send(target: String, text: String, mode: ReplyMode) = error("History recording sent a reply")
+        },
+        clock = WemikaClock { now },
+    )
+
     @Test
     fun crmAnalyzeReadsMergedHistoryAfterReloadAndReportsSuppliedMomentsScore() = runTest {
         val dir = Files.createTempDirectory("wemika-analysis").toFile()

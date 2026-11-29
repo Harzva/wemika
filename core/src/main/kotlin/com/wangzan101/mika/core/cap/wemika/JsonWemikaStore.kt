@@ -1,8 +1,7 @@
 package com.wangzan101.mika.core.cap.wemika
 
+import com.wangzan101.mika.core.workspace.AtomicFiles
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -21,6 +20,7 @@ class JsonWemikaStore(private val file: File) : WemikaContactStore, WemikaConver
         ignoreUnknownKeys = true
     }
     private val memory = InMemoryWemikaStore()
+    private var committed = Snapshot()
 
     init {
         reload()
@@ -66,26 +66,23 @@ class JsonWemikaStore(private val file: File) : WemikaContactStore, WemikaConver
         if (!file.isFile) return
         runCatching { json.decodeFromString<Snapshot>(file.readText()) }.onSuccess { snapshot ->
             memory.restore(snapshot.contacts, snapshot.messages, snapshot.checkpoints)
+            committed = snapshot
         }
     }
 
     @Synchronized
     private fun persist() {
-        file.parentFile?.mkdirs()
         val snapshot = Snapshot(memory.contactsSnapshot(), memory.messagesSnapshot(), memory.checkpointsSnapshot())
-        val temp = File(file.parentFile, "${file.name}.tmp")
-        temp.writeText(json.encodeToString(Snapshot.serializer(), snapshot))
         try {
-            Files.move(
-                temp.toPath(), file.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: Exception) {
-            if (!temp.renameTo(file)) {
-                temp.copyTo(file, overwrite = true)
-                temp.delete()
-            }
+            file.parentFile?.mkdirs()
+            val saved = AtomicFiles.write(file, json.encodeToString(Snapshot.serializer(), snapshot),
+                durable = true, move = AtomicFiles.Move.AtomicThenRename)
+            check(saved) { "Could not replace WeMika store" }
+        } catch (failure: Exception) {
+            // A failed write must not suppress a replay as an in-memory duplicate.
+            memory.restore(committed.contacts, committed.messages, committed.checkpoints)
+            throw failure
         }
+        committed = snapshot
     }
 }
