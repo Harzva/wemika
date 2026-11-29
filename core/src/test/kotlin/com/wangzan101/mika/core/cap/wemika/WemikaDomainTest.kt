@@ -92,9 +92,9 @@ class WemikaDomainTest {
     @Test
     fun messageSignatureMakesPreviewAndLiveProcessingIdempotent() {
         val (domain, sender) = domain()
-        domain.enrollContact("心安")
+        domain.enrollContact("测试客户")
         val message = IncomingMessage(
-            target = "心安",
+            target = "测试客户",
             conversationId = "wx-1",
             messageId = "m-1",
             text = "你好，请问方案多少钱？",
@@ -121,8 +121,8 @@ class WemikaDomainTest {
     @Test
     fun customerHandoffSendsOneAckThenOnlyDraftsUntilResume() {
         val (domain, sender) = domain()
-        domain.enrollContact("心安")
-        val handoff = IncomingMessage("心安", "wx-1", "handoff", text = "请帮我转人工客服", occurredAt = now)
+        domain.enrollContact("测试客户")
+        val handoff = IncomingMessage("测试客户", "wx-1", "handoff", text = "请帮我转人工客服", occurredAt = now)
         val ack = domain.processIncoming(handoff, mode = ReplyMode.LIVE)
         assertEquals(ProcessStatus.HANDOFF_SENT, ack.status)
         assertTrue(ack.checkpoint.takenOver)
@@ -134,7 +134,7 @@ class WemikaDomainTest {
         assertNotNull(draftOnly.checkpoint.pendingDraft)
         assertEquals(1, sender.calls.size)
 
-        domain.resume("心安")
+        domain.resume("测试客户")
         // The old inbound signature is consumed by append and cannot be sent twice.
         assertEquals(ProcessStatus.DUPLICATE, domain.processIncoming(followUp, mode = ReplyMode.LIVE).status)
     }
@@ -143,8 +143,8 @@ class WemikaDomainTest {
     fun humanGuardPersistsInterruptedSendWithoutCallingSender() {
         val guard = Guard(allowed = false)
         val (domain, sender) = domain(guard = guard)
-        domain.enrollContact("心安")
-        val message = IncomingMessage("心安", "wx-1", "m-1", text = "在吗", occurredAt = now)
+        domain.enrollContact("测试客户")
+        val message = IncomingMessage("测试客户", "wx-1", "m-1", text = "在吗", occurredAt = now)
         val result = domain.processIncoming(message, mode = ReplyMode.LIVE)
         assertEquals(ProcessStatus.PAUSED_HUMAN, result.status)
         assertNotNull(result.checkpoint.interruptedSend)
@@ -155,8 +155,8 @@ class WemikaDomainTest {
     fun contactGapRateLimitKeepsDraftForRetryAndSuccessfulReceiptCommitsCheckpoint() {
         val limiter = Limiter(RateLimitVerdict(false, "contact_gap_30s"))
         val (domain, sender) = domain(limiter = limiter)
-        domain.enrollContact("心安")
-        val message = IncomingMessage("心安", "wx-1", "m-1", text = "请发报价", occurredAt = now)
+        domain.enrollContact("测试客户")
+        val message = IncomingMessage("测试客户", "wx-1", "m-1", text = "请发报价", occurredAt = now)
 
         val limited = domain.processIncoming(message, mode = ReplyMode.LIVE)
         assertEquals(ProcessStatus.RATE_LIMITED, limited.status)
@@ -176,12 +176,12 @@ class WemikaDomainTest {
     fun identityMergePreservesAliasesAndAccounts() {
         val store = InMemoryWemikaStore()
         val (domain, _) = domain(store = store)
-        domain.enrollContact("心安", alias = "XinanVIP", tags = setOf("重点"))
-        domain.enrollContact("心安小号", alias = "XinanAlt", tags = setOf("小号"))
-        val merged = domain.mergeAccounts("心安", "XinanAlt", alias = "主账号")
+        domain.enrollContact("测试客户", alias = "DemoContactVIP", tags = setOf("重点"))
+        domain.enrollContact("测试客户小号", alias = "DemoContactAlt", tags = setOf("小号"))
+        val merged = domain.mergeAccounts("测试客户", "DemoContactAlt", alias = "主账号")
         assertTrue(merged.merged)
-        assertEquals("心安", domain.resolvePerson("XinanAlt")?.displayName)
+        assertEquals("测试客户", domain.resolvePerson("DemoContactAlt")?.displayName)
         assertEquals(setOf("重点", "小号"), domain.resolvePerson("主账号")?.tags)
-        assertFalse(domain.allContacts().any { it.displayName == "心安小号" })
+        assertFalse(domain.allContacts().any { it.displayName == "测试客户小号" })
     }
 }
