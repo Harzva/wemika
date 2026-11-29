@@ -211,6 +211,9 @@ private fun line(text: String, bounds: List<Int>, allowEmpty: Boolean = false): 
 private fun clean(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC).trim()
 private fun compact(text: String): String = clean(text).replace(spaces, "")
 
+// OCR sometimes includes the outline icon in the same line as its button text.
+private fun menuControlText(text: String): String = compact(text).trimStart('口', '□', '○', '♡', '♥', '❤')
+
 private fun Frame.hasDetailHeader() = lines.any { it.text in detailLabels && it.x in 250..750 && it.y in 20..105 }
 private fun Frame.hasAuthor(target: String) = lines.any { it.text == target && it.left < 560 && it.y in 90..410 }
 
@@ -272,9 +275,9 @@ private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
     if (frame.windowId != detail.windowId || !frame.hasDetailHeader() || !frame.hasAuthor(detail.target) ||
         frame.lines.none { it.text == detail.post.title }) return null
     val row = frame.lines.filter { abs(it.y - detail.dateLine.y) <= 30 }
-    val comment = row.firstOrNull { it.text in commentLabels && it.x in 570..880 } ?: return null
-    val actions = row.filter { (it.text in likeLabels || it.text in likedLabels) && it.x in 350 until comment.x }
-    val states = actions.map { it.text in likedLabels }.distinct()
+    val comment = row.firstOrNull { menuControlText(it.text) in commentLabels && it.x in 570..880 } ?: return null
+    val actions = row.filter { menuControlText(it.text) in (likeLabels + likedLabels) && it.x in 350 until comment.x }
+    val states = actions.map { menuControlText(it.text) in likedLabels }.distinct()
     if (states.size != 1) return null
     return LikeMenu(actions.first(), states.single())
 }
