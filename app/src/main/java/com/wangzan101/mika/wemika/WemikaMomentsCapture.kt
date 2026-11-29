@@ -411,10 +411,16 @@ private fun timelineCards(bitmap: Bitmap): List<TimelineCard> {
 }
 
 private fun cardFingerprint(bitmap: Bitmap, top: Int, bottom: Int): IntArray = IntArray(24 * 16) { index ->
-    val x = 230 + index % 24 * 29
-    val y = top + (index / 24 + 1) * (bottom - top) / 17
-    val sample = pixel(bitmap, x, y)
-    (Color.red(sample) * 3 + Color.green(sample) * 6 + Color.blue(sample)) / 10
+    val column = index % 24
+    val row = index / 24
+    var luminance = 0
+    for (dx in 1..3) for (dy in 1..3) {
+        val x = 230 + (4 * column + dx) * 690 / 96
+        val y = top + (4 * row + dy) * (bottom + 1 - top) / 64
+        val sample = pixel(bitmap, x, y)
+        luminance += (Color.red(sample) * 3 + Color.green(sample) * 6 + Color.blue(sample)) / 10
+    }
+    luminance / 9
 }
 
 /** Extract the large day glyph groups and the smaller month digits from their actual ink columns. */
