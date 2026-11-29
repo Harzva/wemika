@@ -1,0 +1,94 @@
+package com.wangzan101.mika.wemika
+
+import java.io.File
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class WemikaMomentsArchiveTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val clock = Clock.fixed(Instant.parse("2026-11-29T04:00:00Z"), ZoneId.of("Asia/Shanghai"))
+    private val contact = "测试联系人"
+    private val date = "2026-11-29"
+
+    @Test
+    fun legacyDayOnlyEvidenceDoesNotDuplicateTimedPostsOrLoseVerifiedLikesOnReplay() {
+        val directory = tmp.newFolder()
+        val file = File(directory, "wemika/moments.json")
+        check(file.parentFile?.mkdirs() == true)
+        file.writeText("""{"contacts":{"$contact":[{"date":"$date","title":"新版本上线","kind":"text","liked":true}]}}""")
+        val archive = WemikaMomentsArchive(directory, clock)
+        assertEquals(true, archive.review(contact)?.posts?.single()?.liked)
+
+        val morning = WemikaMomentPost(date, "新版本上线", "text", publishedTime = "08:00")
+        val promoted = archive.save(contact, listOf(morning))
+        assertEquals(1, promoted.count7d)
+        assertEquals(true, promoted.posts.single().liked)
+        val afternoon = morning.copy(publishedTime = "14:10", liked = false)
+        val split = archive.save(contact, listOf(afternoon, morning))
+        assertEquals(2, split.count7d)
+        assertEquals(listOf(false, null), split.posts.map { it.liked })
+
+        archive.save(contact, listOf(morning.copy(liked = true)))
+        archive.save(contact, listOf(morning))
+
+        val restored = requireNotNull(WemikaMomentsArchive(directory, clock).review(contact))
+        assertEquals(listOf("14:10", "08:00"), restored.posts.map { it.publishedTime })
+        assertEquals(listOf(false, true), restored.posts.map { it.liked })
+        val persisted = Json.parseToJsonElement(file.readText()).jsonObject.getValue("contacts").jsonObject
+            .getValue(contact).jsonArray.map { it.jsonObject }
+        assertEquals(JsonPrimitive(true), persisted.single { "publishedTime" !in it }["liked"])
+    }
+
+    @Test
+    fun separateSameDayRowsAreCountedOnceAcrossOverlappingPasses() {
+        val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+        val a = WemikaMomentPost(date, "更新　通知", "text")
+        val b = a.copy(title = "更新 通知")
+        assertEquals(2, archive.save(contact, listOf(a, b)).count7d)
+        assertEquals(2, archive.save(contact, listOf(b)).count7d)
+        val reconciled = archive.save(contact, listOf(b.copy(publishedTime = "12:30")))
+        assertEquals(2, reconciled.count7d)
+        assertEquals(listOf("12:30", null), reconciled.posts.map { it.publishedTime })
+        assertNull(archive.review("其他测试联系人"))
+    }
+
+    @Test
+    fun countsDatedTruncationsWithoutCountingAmbiguousOverlapTwice() {
+        val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+        val related = WemikaMomentPost(date, "更新详情……", "link", complete = false)
+        val unmatched = WemikaMomentPost(date, "独立帖…", "text", complete = false)
+        val confirmed = WemikaMomentPost(date, "更新详情：维护窗口", "link", publishedTime = "09:30")
+        val undated = confirmed.copy(date = null)
+        val windowEdge = unmatched.copy(date = "2026-11-23", title = "周边界…")
+        val lastWeek = confirmed.copy(date = "2026-11-22")
+        val monthEdge = confirmed.copy(date = "2026-10-31")
+        val tooOld = confirmed.copy(date = "2026-10-30")
+        val future = confirmed.copy(date = "2026-12-01", title = "日期未核实")
+
+        val first = archive.save(contact, listOf(related, unmatched, confirmed, undated, windowEdge, lastWeek, monthEdge, tooOld, future))
+        assertEquals(3, first.count7d)
+        assertEquals(5, first.count30d)
+        assertEquals(2, first.undated)
+        assertEquals(2, first.partial)
+
+        val anotherMatch = confirmed.copy(title = "更新详情：正式上线", publishedTime = "11:30")
+        val second = archive.save(contact, listOf(anotherMatch))
+        assertEquals(4, second.count7d)
+        assertEquals(6, second.count30d)
+        assertEquals(3, second.partial)
+        assertEquals(9, second.confirmedCount)
+        assertEquals(mapOf("2026-11" to 5, "2026-10" to 2), second.countsByMonth)
+        assertTrue(second.posts.any { it == related })
+    }
+}
