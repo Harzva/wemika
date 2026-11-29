@@ -22,13 +22,12 @@
     <string name="wemika_crm_no_sample">暂无数据</string>
     <string name="wemika_crm_dimension">%1$s · %2$s</string>
     <string name="wemika_moments_title">朋友圈档案</string>
-    <string name="wemika_moments_help">先在微信打开目标联系人的朋友圈或一条动态。WeMika 会回到该页面，把可见动态存到本机。</string>
+    <string name="wemika_moments_help">先在微信打开目标联系人的朋友圈或一条动态。开始采集后，在最近任务里切回微信，WeMika 会把可见动态存到本机。</string>
     <string name="wemika_moments_grant">开启无障碍服务</string>
-    <string name="wemika_moments_no_wechat">无法打开微信。</string>
     <string name="wemika_moments_collect">采集可见动态</string>
     <string name="wemika_moments_review">查看档案</string>
     <string name="wemika_moments_like">点赞并归档当前动态</string>
-    <string name="wemika_moments_running">正在读取微信朋友圈…</string>
+    <string name="wemika_moments_running">请切回已打开的微信朋友圈。</string>
     <string name="wemika_moments_summary">已归档 %1$d 条 · 近 7 天 %2$d 条 · 近 30 天 %3$d 条 · 日期未知 %4$d 条</string>
     <string name="wemika_moments_liked">已点赞</string>
 </resources>

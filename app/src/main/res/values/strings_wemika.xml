@@ -22,13 +22,12 @@
     <string name="wemika_crm_no_sample">No data</string>
     <string name="wemika_crm_dimension">%1$s · %2$s</string>
     <string name="wemika_moments_title">Moments archive</string>
-    <string name="wemika_moments_help">Open the contact’s Moments or a post in WeChat first. WeMika resumes that page and saves visible entries on this phone.</string>
+    <string name="wemika_moments_help">Open the contact’s Moments or a post in WeChat first. Start in WeMika, then select WeChat in Recent apps. WeMika saves visible entries on this phone.</string>
     <string name="wemika_moments_grant">Enable accessibility</string>
-    <string name="wemika_moments_no_wechat">WeChat could not be opened.</string>
     <string name="wemika_moments_collect">Collect visible posts</string>
     <string name="wemika_moments_review">View archive</string>
     <string name="wemika_moments_like">Like and archive the open post</string>
-    <string name="wemika_moments_running">Reading WeChat Moments…</string>
+    <string name="wemika_moments_running">Switch back to the open WeChat Moments page.</string>
     <string name="wemika_moments_summary">%1$d archived · %2$d last 7 days · %3$d last 30 days · %4$d undated</string>
     <string name="wemika_moments_liked">Liked</string>
 </resources>

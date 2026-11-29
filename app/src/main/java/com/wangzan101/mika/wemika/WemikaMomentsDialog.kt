@@ -1,5 +1,6 @@
 package com.wangzan101.mika.wemika
 
+import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -47,16 +48,14 @@ internal class WemikaMomentsRuntime(filesDir: File) {
     fun start(context: Context, contact: String, like: Boolean) {
         if (mutable.value.running) return
         val app = context.applicationContext as MikaApp
-        if (ScreenAccessibility.instance.value == null) {
+        val service = ScreenAccessibility.instance.value
+        if (service == null) {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
         }
-        val wechat = context.packageManager.getLaunchIntentForPackage(WECHAT_NOTIFICATION_PACKAGE)
-        if (wechat == null || runCatching { context.startActivity(wechat) }.isFailure) {
-            mutable.value = Result(contact, error = context.getString(R.string.wemika_moments_no_wechat))
-            return
-        }
         mutable.value = Result(contact, running = true)
+        // Resuming an existing task keeps the selected post. Startup intents can reset WeChat to its inbox.
+        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
         app.appScope.launch(Dispatchers.IO) {
             try {
                 delay(850)

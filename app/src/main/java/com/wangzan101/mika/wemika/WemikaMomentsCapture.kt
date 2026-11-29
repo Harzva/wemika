@@ -46,10 +46,10 @@ internal suspend fun captureWemikaMoments(app: MikaApp, contact: String, request
         require(target.isNotEmpty()) { "请先填写微信联系人名称" }
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { "朋友圈读取需要 Android 11 或更新版本" }
         val service = checkNotNull(ScreenAccessibility.instance.value) { "请先在系统设置中开启 WeMika 无障碍服务" }
-        val initial = withTimeoutOrNull(8_000) {
+        val initial = withTimeoutOrNull(25_000) {
             while (wechatWindows(app, service) == null) delay(160)
             readMoments(app, service)
-        } ?: error("请把已选中的微信朋友圈页面保持在前台")
+        } ?: error("请从最近任务切回已选中的微信朋友圈")
 
         val detail = parseDetail(initial, target)
         if (detail == null) {
