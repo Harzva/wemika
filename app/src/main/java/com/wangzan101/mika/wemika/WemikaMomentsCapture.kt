@@ -24,6 +24,7 @@ import java.text.Normalizer
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -35,6 +36,7 @@ internal data class WemikaMomentPost(
     val date: String?, val title: String, val kind: String, val liked: Boolean? = null,
     val publishedTime: String? = null, val complete: Boolean = true,
     val mediaSource: String? = null,
+    val visualKey: String? = null,
 )
 
 internal enum class WemikaMomentsCoverage { SelectedPost, VisibleEnd, Partial }
@@ -133,6 +135,7 @@ private data class Frame(
     val composerSurface: Boolean,
     val detailCaptionPixels: IntArray,
     val menuHearts: Map<IntRange, Boolean>,
+    val rowKeys: Map<Int, String> = emptyMap(),
 )
 
 private data class Detail(
@@ -252,11 +255,12 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
             readDetailFields(bitmap, visible, dots, menuBands)
         } else emptyList()
         if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
-        return Frame((text + sidebar + anchors + toolbar + detailFields + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
+        val frame = Frame((text + sidebar + anchors + toolbar + detailFields + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
             controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size,
             anchors.size + toolbar.size, cards, segmented, visibleComposerSurface(bitmap),
             if (!readingTimeline || detail) detailCaptionPixels(bitmap) else IntArray(0),
             menuBands.mapNotNull { band -> visibleMenuHeart(bitmap, band)?.let { band to it } }.toMap())
+        return if (readingTimeline && !detail) frame.copy(rowKeys = timelineVisualKeys(bitmap, frame)) else frame
     } finally {
         bitmap.recycle()
     }
@@ -520,6 +524,26 @@ private fun cardFingerprint(bitmap: Bitmap, top: Int, bottom: Int): IntArray = I
     luminance / 9
 }
 
+/** Store a local grayscale sample, independent of OCR output and viewport translation. */
+private fun timelineVisualKeys(bitmap: Bitmap, frame: Frame): Map<Int, String> = timelineDates(frame).mapNotNull { date ->
+    val marker = date.marker
+    val card = frame.timelineCards.singleOrNull { marker.y in it.top + 3..it.top + 37 }
+    val top = marker.top - 6
+    val pixels = card?.fingerprint ?: if (top in 130..848) cardFingerprint(bitmap, top, top + 84) else return@mapNotNull null
+    if (pixels.count { it < 210 } < 18) return@mapNotNull null
+    val sample = ByteArray(pixels.size) { pixels[it].toByte() }
+    marker.y to Base64.getEncoder().withoutPadding().encodeToString(sample)
+}.toMap()
+
+internal fun sameWemikaVisualKey(first: String?, second: String?): Boolean {
+    if (first == null || second == null) return false
+    val decoder = Base64.getDecoder()
+    val a = runCatching { decoder.decode(first) }.getOrNull() ?: return false
+    val b = runCatching { decoder.decode(second) }.getOrNull() ?: return false
+    if (a.size != 24 * 16 || b.size != a.size) return false
+    return comparablePixels(IntArray(a.size) { a[it].toInt() and 255 }, IntArray(b.size) { b[it].toInt() and 255 })
+}
+
 /** Extract the large day glyph groups and the smaller month digits from their actual ink columns. */
 private fun stampGeometry(bitmap: Bitmap, cardTop: Int): StampGeometry? {
     val glyphs = mutableListOf<Rect>()
@@ -644,8 +668,10 @@ private fun timelineTitle(parts: List<Line>, card: TimelineCard?): String? {
 
 private fun sameCard(first: TimelineCard?, second: TimelineCard?): Boolean {
     if (first == null || second == null || abs((first.bottom - first.top) - (second.bottom - second.top)) > 4) return false
-    val a = first.fingerprint
-    val b = second.fingerprint
+    return comparablePixels(first.fingerprint, second.fingerprint)
+}
+
+private fun comparablePixels(a: IntArray, b: IntArray): Boolean {
     if (a.count { it < 210 } < 18 || b.count { it < 210 } < 18) return false
     var distance = 0
     var distant = 0
@@ -675,7 +701,8 @@ private fun parseTimeline(frame: Frame, target: String): TimelinePage? {
         val year = headers.lastOrNull { it.first < marker.y - 4 }?.second
         TimelineRow(row.day, row.month, year, card?.top ?: marker.y,
             WemikaMomentPost(null, title.take(500), momentKind(parts, title),
-                complete = titleComplete(title) && !videoTimelineSource.matches(title), mediaSource = mediaSource(parts, videoTimelineSource)), card)
+                complete = titleComplete(title) && !videoTimelineSource.matches(title),
+                mediaSource = mediaSource(parts, videoTimelineSource), visualKey = frame.rowKeys[marker.y]), card)
     }
     val end = frame.lines.any { it.x in 240..760 && it.y in 300..925 &&
         it.y > (rows.lastOrNull()?.y ?: 0) && endOfTimeline.matches(compact(it.text)) }
