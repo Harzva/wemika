@@ -131,10 +131,12 @@ private data class Frame(
     val treeLines: Int, val ocrLines: Int, val sidebarLines: Int, val anchorLines: Int,
     val timelineCards: List<TimelineCard>, val segmentedDates: List<TimelineDate>,
     val composerSurface: Boolean,
+    val detailCaptionPixels: IntArray,
 )
 
 private data class Detail(
     val target: String, val stamp: LocalDateTime, val dateLine: Line, val post: WemikaMomentPost, val windowId: Int,
+    val captionPixels: IntArray,
 ) {
     val identity get() = Triple(target, stamp, post.title)
 }
@@ -241,7 +243,7 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
         val segmented = if (cards.any { it.stamp != null }) recognizeTimelineStamps(bitmap, cards) else emptyList()
         val anchors = when {
             target == null -> emptyList()
-            detail && visible.none { it.text == target && it.y in 90..410 } ->
+            (!readingTimeline || detail) && visible.none { it.text == target && it.y in 90..410 } ->
                 recognizeRegion(bitmap, 95, 78, 655, 450)
             readingTimeline && !detail && timelineOwner(visible, target) == null ->
                 recognizeRegion(bitmap, 235, 28, 810, 535)
@@ -253,7 +255,8 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
         if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
         return Frame((text + sidebar + anchors + toolbar + detailFields + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
             controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size,
-            anchors.size + toolbar.size, cards, segmented, visibleComposerSurface(bitmap))
+            anchors.size + toolbar.size, cards, segmented, visibleComposerSurface(bitmap),
+            if (!readingTimeline || detail) detailCaptionPixels(bitmap) else IntArray(0))
     } finally {
         bitmap.recycle()
     }
@@ -272,7 +275,8 @@ private suspend fun readDetailFields(
     }
     val popup = menuBands.firstOrNull { dot != null && abs((it.first + it.last) / 2 - dot) <= 35 }
     if (popup != null) {
-        addAll(recognizeRegion(bitmap, 385, popup.first - 3, 875, popup.last + 4, scale = 2))
+        addAll(recognizeRegion(bitmap, 518, popup.first + 3, 648, popup.last - 3, scale = 3, lightText = true))
+        addAll(recognizeRegion(bitmap, 721, popup.first + 3, 841, popup.last - 3, scale = 3, lightText = true))
     }
 }
 
@@ -284,12 +288,25 @@ private suspend fun recognize(bitmap: Bitmap, timeoutMs: Long): List<VisibleText
     emptyList()
 }
 
-private suspend fun recognizeRegion(bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int, scale: Int = 1): List<Line> {
+private suspend fun recognizeRegion(
+    bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int, scale: Int = 1, lightText: Boolean = false,
+): List<Line> {
     val x = bitmap.width * left / 999
     val y = bitmap.height * top / 999
     val width = bitmap.width * right / 999 - x
     val height = bitmap.height * bottom / 999 - y
-    val region = Bitmap.createBitmap(bitmap, x, y, width, height)
+    var region = Bitmap.createBitmap(bitmap, x, y, width, height)
+    if (lightText) {
+        val pixels = IntArray(width * height)
+        region.getPixels(pixels, 0, width, 0, 0, width, height)
+        for (index in pixels.indices) {
+            val color = pixels[index]
+            pixels[index] = if (minOf(Color.red(color), Color.green(color), Color.blue(color)) >= 150)
+                Color.BLACK else Color.WHITE
+        }
+        region.recycle()
+        region = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
     val input = if (scale == 1) region else Bitmap.createScaledBitmap(region, width * scale, height * scale, true).also { region.recycle() }
     return recognize(input, 3_200).mapNotNull { result ->
         if (result.bounds.size != 4) return@mapNotNull null
@@ -365,6 +382,13 @@ private val composerLabels = listOf("发表评论", "發表評論", "Comment")
 private fun isDetailComposer(line: Line) = line.y >= 760 && composerLabels.any { compact(line.text).startsWith(it) }
 private fun Frame.hasDetailComposer() = composerSurface || lines.any(::isDetailComposer)
 
+private fun detailCaptionPixels(bitmap: Bitmap) = IntArray(32 * 14) { index ->
+    pixel(bitmap, 158 + index % 32 * 23, 135 + index / 32 * 8)
+}
+
+private fun sameDetailCaption(first: IntArray, second: IntArray): Boolean = first.size == second.size &&
+    first.count { Color.red(it) < 170 } >= 12 && first.contentEquals(second)
+
 /** The white comment field, darker footer, and disabled send button form a distinct composer on this layout. */
 private fun visibleComposerSurface(bitmap: Bitmap): Boolean {
     fun shade(x: Int, y: Int, range: IntRange): Boolean {
@@ -396,7 +420,7 @@ private fun parseDetail(frame: Frame, target: String): Detail? {
         dated.second.toLocalDate().toString(), caption.take(500), momentKind(parts, caption),
         publishedTime = dated.second.format(minuteOfDay), complete = titleComplete(caption), mediaSource = mediaSource,
     )
-    return Detail(target, dated.second, dated.first, post, frame.windowId)
+    return Detail(target, dated.second, dated.first, post, frame.windowId, frame.detailCaptionPixels)
 }
 
 private fun usableTitle(text: String) = text.isNotBlank() && text !in (commentLabels + likeLabels + likedLabels) &&
@@ -771,12 +795,17 @@ private suspend fun scrollTimeline(app: MikaApp, service: ScreenAccessibility, f
 
 private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
     // The open popup can cover the timestamp. Retain the previously verified action row and post identity.
-    if (frame.windowId != detail.windowId || !frame.hasAuthor(detail.target) ||
-        !frame.hasDetailComposer() ||
-        (!frame.hasDetailHeader() && frame.dots.none { abs(it.second - detail.dateLine.y) <= 18 }) ||
-        frame.lines.none { it.y < detail.dateLine.y - 12 && sameTitle(it.text, detail.post.title) }) return null
+    val author = frame.hasAuthor(detail.target)
+    val composer = frame.hasDetailComposer()
+    val detailAnchor = frame.hasDetailHeader() || frame.dots.any { abs(it.second - detail.dateLine.y) <= 18 }
+    val caption = sameDetailCaption(frame.detailCaptionPixels, detail.captionPixels) ||
+        frame.lines.any { it.y < detail.dateLine.y - 12 && sameTitle(it.text, detail.post.title) }
     val popup = frame.menuBands.firstOrNull { abs((it.first + it.last) / 2 - detail.dateLine.y) <= 35 }
     val row = frame.lines.filter { abs(it.y - detail.dateLine.y) <= 34 && (popup == null || it.y in popup) }
+    Log.i(TAG, "stage=action_menu author=$author composer=$composer anchor=$detailAnchor caption=$caption " +
+        "popup=${popup != null} likeLabels=${row.count { menuControlText(it.text) in (likeLabels + likedLabels) }} " +
+        "comments=${row.count { menuControlText(it.text) in commentLabels }}")
+    if (frame.windowId != detail.windowId || !author || !composer || !detailAnchor || !caption) return null
     val comments = row.filter { menuControlText(it.text) in commentLabels && it.x in 555..890 }
     val actions = row.filter { candidate ->
         menuControlText(candidate.text) in (likeLabels + likedLabels) && candidate.x in 395..667 &&
