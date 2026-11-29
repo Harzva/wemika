@@ -136,6 +136,53 @@ class WechatChannelTest {
         }
     }
 
+    @Test fun customerServiceJournalKeepsItsRouteAfterDisableAndReopen() = runTest {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val dir = tmp.newFolder()
+            val store = WechatStore(dir, cipher)
+            val account = WechatAccount("token", server.url("/").toString(), "bot", "owner")
+            store.saveAccount(account)
+            store.setEnabled(true)
+            store.setCustomerService(true)
+            val owner = store.peer("owner")
+            val existingAsk = Delivery.Ask("ask", owner.threadId, "existing", Delivery.Ask.Kind.Input, "问题")
+            val requests = mutableListOf<PendingWechatMessage>()
+            val channel = WechatChannel(store, WechatApi(OkHttpClient(), "test"), activeAsk = { existingAsk }, log = {},
+                handleCustomer = { request, _ -> requests += request })
+            val inputs = mutableListOf<ChannelInput>()
+            channel.start(ChannelInputSink { inputs += it }).use {
+                server.enqueue(response("""{"get_updates_buf":"next","msgs":[
+                    {"message_id":"support","from_user_id":"owner","message_type":1,"create_time_ms":1234,"item_list":[{"type":1,"text_item":{"text":"报价咨询"}},{"type":2,"image_item":{}}]},
+                    {"message_id":"foreign","from_user_id":"stranger","message_type":1,"item_list":[{"type":1,"text_item":{"text":"其他账号"}}]}
+                ]}"""))
+                channel.pollOnce()
+            }
+            assertTrue(inputs.isEmpty())
+            val request = requests.single()
+            val peer = request.peer
+            assertEquals(owner, peer)
+            assertEquals(1234L, request.receivedAtMs)
+            assertEquals("报价咨询", request.text)
+            assertFalse(store.hasMessage("foreign"))
+
+            store.setCustomerService(false)
+            val reopened = WechatStore(dir, cipher)
+            assertFalse(reopened.customerService.value)
+            assertEquals(request, reopened.pending().single())
+            assertTrue(request.customerService)
+            val disabled = WechatChannel(reopened, WechatApi(OkHttpClient(), "test"), log = {})
+            val reply = Delivery.Result("${WechatCustomerService.DELIVERY_PREFIX}sample", peer.threadId, "收到")
+            assertEquals(SendOutcome.Failed, disabled.send(peer, reply))
+            assertEquals(1, server.requestCount)
+
+            reopened.setCustomerService(true)
+            reopened.saveAccount(account.copy(botId = "replacement"))
+            assertFalse(reopened.customerService.value)
+            assertTrue(reopened.pending().isEmpty())
+        }
+    }
+
     @Test fun pendingFollowUpKeepsAskIdAcrossReopenAndRedeliversUntilAcknowledged() = runTest {
         MockWebServer().use { server ->
             server.start(InetAddress.getByName("127.0.0.1"), 0)

@@ -35,6 +35,7 @@ import com.wangzan101.mika.ui.components.MikaDialog
 import com.wangzan101.mika.ui.components.MikaSwitch
 import com.wangzan101.mika.ui.components.PageScaffold
 import com.wangzan101.mika.ui.components.PillTone
+import com.wangzan101.mika.ui.components.RowChevron
 import com.wangzan101.mika.ui.components.RowValue
 import com.wangzan101.mika.ui.components.StateCard
 import com.wangzan101.mika.ui.components.StatusPill
@@ -44,6 +45,7 @@ import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
 import com.wangzan101.mika.wechat.WechatConnectionState
 import com.wangzan101.mika.wechat.WechatRuntime
+import com.wangzan101.mika.wemika.WemikaCrmDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,6 +74,7 @@ internal fun WechatEntryStatus(state: WechatConnectionState, bound: Boolean) {
 fun WechatSettingsScreen(runtime: WechatRuntime, onBack: () -> Unit) {
     val state by runtime.state.collectAsState()
     val allowUnlock by runtime.allowUnlock.collectAsState()
+    val customerService by runtime.store.customerService.collectAsState()
     val scope = rememberCoroutineScope()
     var bound by remember { mutableStateOf(runtime.store.account() != null) }
     var loginContent by remember { mutableStateOf<String?>(null) }
@@ -82,17 +85,18 @@ fun WechatSettingsScreen(runtime: WechatRuntime, onBack: () -> Unit) {
     var actionBusy by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var confirmUnbind by remember { mutableStateOf(false) }
+    var crmContact by remember { mutableStateOf<String?>(null) }
     val loginFailedText = stringResource(R.string.wechat_login_failed)
     val expiredText = stringResource(R.string.wechat_qr_expired)
     val actionFailedText = stringResource(R.string.wechat_action_failed)
 
-    fun changeUnlockAllowed(allowed: Boolean) {
+    fun changeSetting(change: () -> Unit) {
         if (actionBusy || loginBusy) return
         actionBusy = true
         actionError = null
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.setUnlockAllowed(allowed) }
+                withContext(Dispatchers.IO) { change() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -166,16 +170,18 @@ fun WechatSettingsScreen(runtime: WechatRuntime, onBack: () -> Unit) {
                 stringResource(R.string.wechat_status_preparing),
                 stringResource(R.string.wechat_state_preparing_detail), TileTone.Accent,
             )
-            else -> wechatStateCopy(state, bound)
+            else -> wechatStateCopy(state, bound, customerService)
         }
         StateCard(MikaIcons.Chats, status.first, status.second, status.third, Modifier.testTag("wechat-status"))
 
-        GroupLabel(stringResource(R.string.wechat_how))
-        GroupCard {
-            Text(
-                stringResource(R.string.wechat_how_body), Modifier.padding(16.dp),
-                style = MikaType.Body, color = MikaTheme.colors.ink2,
-            )
+        if (!customerService) {
+            GroupLabel(stringResource(R.string.wechat_how))
+            GroupCard {
+                Text(
+                    stringResource(R.string.wechat_how_body), Modifier.padding(16.dp),
+                    style = MikaType.Body, color = MikaTheme.colors.ink2,
+                )
+            }
         }
 
         if (!bound && loginContent == null) {
@@ -211,32 +217,32 @@ fun WechatSettingsScreen(runtime: WechatRuntime, onBack: () -> Unit) {
             GroupCard {
                 val receiving = state !is WechatConnectionState.Off && state !is WechatConnectionState.NeedsBinding
                 ListRow(
-                    MikaIcons.Message, stringResource(R.string.wechat_receive), first = true,
-                    onClick = if (actionBusy) null else ({
-                        val target = !receiving
-                        actionBusy = true
-                        actionError = null
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) { runtime.setEnabled(target) }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                actionError = actionFailedText
-                            } finally {
-                                actionBusy = false
-                            }
-                        }
-                    }),
+                    MikaIcons.Message, stringResource(
+                        if (customerService) R.string.wechat_customer_service_receive else R.string.wechat_receive,
+                    ), first = true,
+                    onClick = if (actionBusy || loginBusy) null else ({ changeSetting { runtime.setEnabled(!receiving) } }),
                 ) {
-                    MikaSwitch(receiving, null, Modifier.testTag("wechat-enabled"), enabled = !actionBusy)
+                    MikaSwitch(receiving, null, Modifier.testTag("wechat-enabled"), enabled = !actionBusy && !loginBusy)
                 }
+                ListRow(
+                    MikaIcons.Chats, stringResource(R.string.wechat_customer_service_title),
+                    note = stringResource(R.string.wechat_customer_service_detail),
+                ) {
+                    MikaSwitch(
+                        customerService, { enabled -> changeSetting { runtime.store.setCustomerService(enabled) } },
+                        Modifier.testTag("wechat-customer-service"), enabled = !actionBusy && !loginBusy,
+                    )
+                }
+                if (customerService) ListRow(null, stringResource(R.string.wemika_crm_title), onClick = {
+                    scope.launch { crmContact = withContext(Dispatchers.IO) { runtime.customerContactName() } }
+                }) { RowChevron() }
                 ListRow(
                     MikaIcons.Key, stringResource(R.string.wechat_allow_unlock),
                     note = stringResource(R.string.wechat_allow_unlock_sub),
                 ) {
                     MikaSwitch(
-                        allowUnlock, ::changeUnlockAllowed, Modifier.testTag("wechat-allow-unlock"),
+                        allowUnlock, { allowed -> changeSetting { runtime.setUnlockAllowed(allowed) } },
+                        Modifier.testTag("wechat-allow-unlock"),
                         enabled = !actionBusy && !loginBusy,
                     )
                 }
@@ -262,6 +268,7 @@ fun WechatSettingsScreen(runtime: WechatRuntime, onBack: () -> Unit) {
             }
         }
         actionError?.let { FooterNote(it, color = MikaTheme.colors.bad) }
+        crmContact?.let { WemikaCrmDialog(initialTarget = it, onClose = { crmContact = null }) }
 
         GroupLabel(stringResource(R.string.wechat_capabilities))
         GroupCard {
@@ -311,9 +318,16 @@ fun WechatSettingsScreen(runtime: WechatRuntime, onBack: () -> Unit) {
 }
 
 @Composable
-private fun wechatStateCopy(state: WechatConnectionState, bound: Boolean): Triple<String, String, TileTone> = when (state) {
+private fun wechatStateCopy(
+    state: WechatConnectionState,
+    bound: Boolean,
+    customerService: Boolean,
+): Triple<String, String, TileTone> = when (state) {
     WechatConnectionState.Connected -> Triple(
-        stringResource(R.string.wechat_status_connected), stringResource(R.string.wechat_state_connected_detail), TileTone.Ok)
+        stringResource(R.string.wechat_status_connected), stringResource(
+            if (customerService) R.string.wechat_customer_service_connected else R.string.wechat_state_connected_detail,
+        ), TileTone.Ok,
+    )
     WechatConnectionState.Connecting -> Triple(
         stringResource(R.string.wechat_status_connecting), stringResource(R.string.wechat_state_connecting_detail), TileTone.Accent)
     WechatConnectionState.Off -> Triple(

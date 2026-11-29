@@ -29,6 +29,8 @@ class WechatChannel(
     private val imageFiles: WechatImageFiles? = null,
     private val imageFailureText: () -> String = { "The images could not be received. No task was started. Please resend fewer or smaller images." },
     private val reportImageFailure: (suspend (ChannelPeer, Delivery.Notice) -> Unit)? = null,
+    private val handleCustomer: (suspend (PendingWechatMessage, WechatAccount) -> Unit)? = null,
+    private val allowCustomerSend: () -> Boolean = { store.customerService.value },
 ) : Channel {
     override val id = ID
     override val confirms = false
@@ -62,7 +64,9 @@ class WechatChannel(
             val started = System.nanoTime()
             val outcome = try {
                 // 与图片路径同款复查:排队到真正调 API 之间暂停或换绑,旧投递不能发出。
-                if (!store.accepts(peer, account)) return@withContext SendOutcome.Failed
+                if (!store.accepts(peer, account) ||
+                    (delivery.id.startsWith(WechatCustomerService.DELIVERY_PREFIX) && !allowCustomerSend())
+                ) return@withContext SendOutcome.Failed
                 api.sendText(account, peer.peerId, delivery.id, text, store.contextToken(peer.peerId))
                 SendOutcome.Delivered
             } catch (e: CancellationException) {
@@ -113,16 +117,23 @@ class WechatChannel(
             if (message.fromUserId != owner) return@forEach
             val content = message.userContent() ?: return@forEach
             val messageId = message.serverMessageId() ?: return@forEach
+            val seenAt = System.currentTimeMillis()
+            val receivedAt = message.createTimeMs.takeIf { it in 1L..seenAt } ?: seenAt
             val peer = store.messagePeer(account, message.contextToken) ?: return@withLock null
             // Check before downloading/importing: replay must reuse the journal's workspace paths.
             if (store.hasMessage(messageId)) return@forEach
             if (store.account() != account || sink !== input || !store.enabled()) return@withLock null
+            if (store.journal(messageId, peer, content.text, expectedAccount = account,
+                    receivedAtMs = receivedAt, customerServiceOnly = true)) {
+                store.pending().firstOrNull { it.messageId == messageId }?.let { dispatchPending(it, account, input) }
+                return@forEach
+            }
             val askId = activeInputAskId(peer.threadId)
             val images = resolveImages(content, peer, account)
             if (images != null && images.isEmpty()) {
                 if (content.text.isBlank()) return@forEach
                 store.journal(messageId, peer, content.text, askId, expectedAccount = account,
-                    requireMatchingAsk = false, sourceImages = emptyList())
+                    requireMatchingAsk = false, sourceImages = emptyList(), receivedAtMs = receivedAt)
             } else {
                 try {
                     if (images == null) throw IOException("The original quoted message is unavailable")
@@ -136,12 +147,14 @@ class WechatChannel(
                         val text = AttachmentLines.composeBytes(content.text, stored.map { it.path to it.bytes })
                         store.journal(messageId, peer, text, askId, expectedAccount = account,
                             requireMatchingAsk = askId != null,
-                            sourceImages = if (content.images.isEmpty()) emptyList() else stored)
+                            sourceImages = if (content.images.isEmpty()) emptyList() else stored,
+                            receivedAtMs = receivedAt)
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) {
                     if (!current(account, input)) return@withLock null
-                    store.journal(messageId, peer, imageFailureText(), imageFailure = true, expectedAccount = account)
+                    store.journal(messageId, peer, imageFailureText(), imageFailure = true, expectedAccount = account,
+                        receivedAtMs = receivedAt)
                 }
             }
             if (!current(account, input)) return@withLock null
@@ -176,7 +189,9 @@ class WechatChannel(
 
     private suspend fun dispatchPending(pending: PendingWechatMessage, account: WechatAccount, input: ChannelInputSink) {
         if (!current(account, input) || !store.accepts(pending.peer, account)) return
-        if (pending.imageFailure) {
+        if (pending.customerService) {
+            handleCustomer?.invoke(pending, account)
+        } else if (pending.imageFailure) {
             val notice = Delivery.Notice("wechat:image-failed:${pending.peer.threadId}:${pending.messageId}",
                 pending.peer.threadId, pending.text)
             if (reportImageFailure != null) reportImageFailure.invoke(pending.peer, notice) else send(pending.peer, notice)

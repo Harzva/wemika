@@ -53,4 +53,8 @@
     <string name="wechat_later">추후 지원</string>
     <string name="wechat_footer">Mika는 중계 서버를 두지 않지만 인터넷 연결이 필요해요. 메시지는 WeChat을 거치며 클라우드 모델은 기존 네트워크 설정을 사용해요. 봇 자격 증명은 Android 키 저장소로 암호화해 이 전화기에만 저장해요.</string>
     <string name="wechat_image_receive_failed">이미지를 받지 못해 이 메시지를 작업에 전달하지 않았어요. 연결을 확인하고 메시지당 최대 8장, 장당 10 MiB 이하로 다시 보내세요.</string>
+    <string name="wechat_customer_service_title">ClawBot 고객 지원 모드</string>
+    <string name="wechat_customer_service_detail">연결된 WeChat 계정의 비공개 채팅 문자 메시지에 설정한 모델로 답변하고 이 휴대전화의 CRM에 대화를 저장합니다. 이 모드에서는 ClawBot으로 일반 휴대전화 작업을 실행할 수 없습니다.</string>
+    <string name="wechat_customer_service_connected">ClawBot이 고객 지원 메시지에 답변할 수 있습니다</string>
+    <string name="wechat_customer_service_receive">ClawBot 메시지 받기</string>
 </resources>

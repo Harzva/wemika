@@ -21,6 +21,7 @@ import com.wangzan101.mika.core.cap.wechat.WechatApi
 import com.wangzan101.mika.core.cap.wechat.WechatHttpException
 import com.wangzan101.mika.core.cap.wechat.WechatQrStart
 import com.wangzan101.mika.settings.FeatureFlags
+import com.wangzan101.mika.settings.MikaPause
 import com.wangzan101.mika.task.TaskService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -81,13 +82,17 @@ class WechatRuntime(
                 val run = app.taskState.run(threadId) ?: return
                 run.activeAsk?.askId?.let(run::cancelAsk)
             }
-        }, com.wangzan101.mika.settings.MikaPause.get(context))
+        }, MikaPause.get(context))
 
-    val channel = WechatChannel(store, api,
+    val channel: WechatChannel = WechatChannel(store, api,
         activeAsk = { threadId -> app.taskState.run(threadId)?.activeAsk },
         imageFiles = androidWechatImages(context, api),
         imageFailureText = { tr(R.string.wechat_image_receive_failed) },
-        reportImageFailure = ::reportImageFailure)
+        reportImageFailure = ::reportImageFailure,
+        handleCustomer = { request, binding -> customerService.handle(request, binding) },
+        allowCustomerSend = { store.customerService.value && !MikaPause.get(context).paused() },
+    )
+    private val customerService by lazy { WechatCustomerService(app, channel, store) }
 
     private suspend fun reportImageFailure(peer: ChannelPeer, notice: Delivery.Notice) {
         app.outbox.deliver(channel, peer, notice)
@@ -148,6 +153,11 @@ class WechatRuntime(
     }
 
     fun setUnlockAllowed(allowed: Boolean) = store.setUnlockAllowed(allowed)
+
+    internal fun customerContactName(): String? = store.account()?.let { binding ->
+        val account = WechatCustomerService.accountFor(binding)
+        app.wemika.domain.resolveChannelContact(account)?.displayName ?: account.displayName
+    }
 
     suspend fun startLogin(): WechatQrStart = withContext(Dispatchers.IO) { api.startLogin() }
 

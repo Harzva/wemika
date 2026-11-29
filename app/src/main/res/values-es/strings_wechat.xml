@@ -53,4 +53,8 @@
     <string name="wechat_later">Más adelante</string>
     <string name="wechat_footer">Mika no usa un servidor de retransmisión, pero necesita internet. Los mensajes pasan por WeChat; los modelos en la nube usan la configuración de red actual. Las credenciales del bot se cifran con Android Keystore y solo se guardan en este teléfono.</string>
     <string name="wechat_image_receive_failed">Mika no pudo recibir las imágenes, por lo que este mensaje no se envió a una tarea. Comprueba la conexión y vuelve a enviar hasta 8 imágenes, de un máximo de 10 MiB cada una.</string>
+    <string name="wechat_customer_service_title">Atención al cliente con ClawBot</string>
+    <string name="wechat_customer_service_detail">Usa el modelo configurado para responder a mensajes de texto privados de tu cuenta de WeChat vinculada y guarda las conversaciones en el CRM de este teléfono. En este modo no puedes asignar tareas de teléfono a ClawBot.</string>
+    <string name="wechat_customer_service_connected">ClawBot ya puede responder mensajes de atención al cliente</string>
+    <string name="wechat_customer_service_receive">Recibir mensajes de ClawBot</string>
 </resources>

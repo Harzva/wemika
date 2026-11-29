@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,11 +34,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun WemikaCrmDialog(onClose: () -> Unit) {
+internal fun WemikaCrmDialog(initialTarget: String = "", onClose: () -> Unit) {
     val app = LocalContext.current.applicationContext as MikaApp
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
-    var name by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable(initialTarget) { mutableStateOf(initialTarget) }
     var loading by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<CrmReview?>(null) }
     var error by remember { mutableStateOf<Int?>(null) }
@@ -69,6 +70,8 @@ internal fun WemikaCrmDialog(onClose: () -> Unit) {
             loading = false
         }
     }
+
+    LaunchedEffect(initialTarget) { if (initialTarget.isNotBlank()) load(enroll = false) }
 
     MikaDialog(
         onDismissRequest = { if (!loading) onClose() },
@@ -102,6 +105,7 @@ internal fun WemikaCrmDialog(onClose: () -> Unit) {
                     ) {
                         Text(analysis.displayName)
                         Text(stringResource(R.string.wemika_crm_summary, analysis.messageCount, analysis.dimensions15.size))
+                        if (analysis.messageCount > 0) Text("${analysis.inferredStage.wireValue} · ${analysis.signalLevel}")
                         current.draft?.let { Text(stringResource(R.string.wemika_crm_draft, it)) }
                         analysis.dimensions15.forEach { metric ->
                             val value = if (metric.sampleSize > 0) percent.format(metric.normalized)

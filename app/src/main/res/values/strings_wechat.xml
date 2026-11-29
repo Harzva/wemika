@@ -53,4 +53,8 @@
     <string name="wechat_later">Later</string>
     <string name="wechat_footer">Mika has no relay server, but an internet connection is required. Messages still pass through WeChat; cloud models use the existing network settings. Bot credentials are encrypted with Android Keystore and stored only on this phone.</string>
     <string name="wechat_image_receive_failed">Mika could not receive the images, so this message was not passed to a task. Check the connection and resend up to 8 images, at most 10 MiB each.</string>
+    <string name="wechat_customer_service_title">ClawBot customer service</string>
+    <string name="wechat_customer_service_detail">Uses your configured model to answer private text messages from your linked WeChat account and saves the conversation in CRM on this phone. Regular phone tasks are unavailable through ClawBot in this mode.</string>
+    <string name="wechat_customer_service_connected">ClawBot can now answer customer-service messages</string>
+    <string name="wechat_customer_service_receive">Receive ClawBot messages</string>
 </resources>

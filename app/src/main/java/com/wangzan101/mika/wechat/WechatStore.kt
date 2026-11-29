@@ -22,6 +22,8 @@ data class PendingWechatMessage(
     val imageFailure: Boolean = false,
     /** Null identifies journal records written before image replies were marked explicitly. */
     val requireMatchingAsk: Boolean? = null,
+    val customerService: Boolean = false,
+    val receivedAtMs: Long = 0,
 )
 
 @Serializable
@@ -40,6 +42,7 @@ private data class WechatState(
     val recentSources: List<IndexedWechatMessage> = emptyList(),
     /** 按确认先后保留最近一段，游标回退或进程恢复时也不会再次登记同一消息。 */
     val acknowledgedMessages: List<String> = emptyList(),
+    val customerService: Boolean = false,
 )
 
 @Serializable
@@ -64,6 +67,8 @@ class WechatStore(
     // The switch reports the durable grant. Block local use immediately while a failed revocation can be retried.
     private var revocationPending = false
     val allowUnlock: StateFlow<Boolean> = _allowUnlock.asStateFlow()
+    private val _customerService = MutableStateFlow(account != null && state.customerService)
+    val customerService: StateFlow<Boolean> = _customerService.asStateFlow()
 
     @Synchronized fun account(): WechatAccount? = account
 
@@ -74,6 +79,7 @@ class WechatStore(
         if (!sameAccount) {
             // 先清旧账号的游标与账本；同账号重绑则保留原来的消息状态。
             state = WechatState()
+            _customerService.value = false
             saveState()
         }
         writeAtomic(credentials, cipher.encrypt(json.encodeToString(WechatAccount.serializer(), value).toByteArray()))
@@ -84,6 +90,7 @@ class WechatStore(
         setUnlockAllowed(false)
         account = null
         state = WechatState()
+        _customerService.value = false
         credentials.delete()
         saveState()
     }
@@ -102,6 +109,15 @@ class WechatStore(
             throw failure
         }
         state = next
+    }
+
+    @Synchronized fun setCustomerService(enabled: Boolean) {
+        if (enabled) checkNotNull(account) { "Bind WeChat before enabling customer service" }
+        if (state.customerService == enabled) return
+        val next = state.copy(customerService = enabled)
+        saveState(next)
+        state = next
+        _customerService.value = enabled
     }
 
     @Synchronized fun unlockAllowed() = _allowUnlock.value && !revocationPending
@@ -187,13 +203,20 @@ class WechatStore(
     /** 同一消息只入站一次；未确认的会在下次启动由 [pending] 补交。 */
     @Synchronized fun journal(messageId: String, peer: ChannelPeer, text: String, replyToAskId: String? = null,
         imageFailure: Boolean = false, expectedAccount: WechatAccount? = null, requireMatchingAsk: Boolean? = null,
-        sourceImages: List<SavedWechatImage>? = null): Boolean {
+        sourceImages: List<SavedWechatImage>? = null, receivedAtMs: Long = System.currentTimeMillis(),
+        customerServiceOnly: Boolean = false): Boolean {
         if (expectedAccount != null && !accepts(peer, expectedAccount)) return false
+        val customerService = state.customerService && accepts(peer, expectedAccount)
+        if (customerServiceOnly && !customerService) return false
         if (hasMessage(messageId)) return false
         val sources = if (sourceImages == null) state.recentSources else
             (state.recentSources + IndexedWechatMessage(peer.threadId, messageId, sourceImages)).takeLast(MAX_ACKNOWLEDGED_MESSAGES)
-        val next = state.copy(recentSources = sources, pending = state.pending +
-            PendingWechatMessage(messageId, peer, text, replyToAskId, imageFailure, requireMatchingAsk))
+        val pending = PendingWechatMessage(
+            messageId, peer, text, replyToAskId, imageFailure, requireMatchingAsk,
+            customerService = customerService,
+            receivedAtMs = if (customerService) receivedAtMs else 0,
+        )
+        val next = state.copy(recentSources = sources, pending = state.pending + pending)
         saveState(next)
         state = next
         return true

@@ -53,4 +53,8 @@
     <string name="wechat_later">Daha sonra</string>
     <string name="wechat_footer">Mika\'nın aktarma sunucusu yok, ancak internet bağlantısı gerekir. Mesajlar yine de WeChat üzerinden geçer; bulut modelleri mevcut ağ ayarlarını kullanır. Bot kimlik bilgileri Android Keystore ile şifrelenir ve yalnızca bu telefonda saklanır.</string>
     <string name="wechat_image_receive_failed">Mika görüntüleri alamadı, bu yüzden bu mesaj bir göreve iletilmedi. Bağlantıyı kontrol edin ve her biri en fazla 10 MiB olmak üzere en fazla 8 görüntüyü yeniden gönderin.</string>
+    <string name="wechat_customer_service_title">ClawBot müşteri hizmetleri</string>
+    <string name="wechat_customer_service_detail">Bağlı WeChat hesabınızdan gelen özel metin mesajlarını yapılandırdığınız modelle yanıtlar ve görüşmeyi bu telefondaki CRM’ye kaydeder. Bu modda ClawBot üzerinden normal telefon görevleri kullanılamaz.</string>
+    <string name="wechat_customer_service_connected">ClawBot artık müşteri hizmetleri mesajlarını yanıtlayabilir</string>
+    <string name="wechat_customer_service_receive">ClawBot mesajlarını al</string>
 </resources>
