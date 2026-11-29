@@ -110,7 +110,7 @@ internal suspend fun captureWemikaMoments(app: MikaApp, contact: String, request
         menu = findLikeMenu(frame, detail)
         if (menu == null) {
             val after = parseDetail(frame, target)
-            val verified = after?.takeIf { it.identity == detail.identity && frame.windowId == initial.windowId }
+            val verified = after?.takeIf { sameDetail(it, detail) && frame.windowId == initial.windowId }
             if (verified != null) menu = openLikeMenu(app, service, frame, verified)?.let { findLikeMenu(it, verified) }
         }
         check(menu?.liked == true) { "已点击赞，但微信界面未能验证点赞结果，请在详情中核对" }
@@ -132,14 +132,13 @@ private data class Frame(
     val timelineCards: List<TimelineCard>, val segmentedDates: List<TimelineDate>,
     val composerSurface: Boolean,
     val detailCaptionPixels: IntArray,
+    val menuHearts: Map<IntRange, Boolean>,
 )
 
 private data class Detail(
     val target: String, val stamp: LocalDateTime, val dateLine: Line, val post: WemikaMomentPost, val windowId: Int,
     val captionPixels: IntArray,
-) {
-    val identity get() = Triple(target, stamp, post.title)
-}
+)
 
 private data class LikeMenu(val label: Line, val liked: Boolean)
 
@@ -256,7 +255,8 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
         return Frame((text + sidebar + anchors + toolbar + detailFields + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
             controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size,
             anchors.size + toolbar.size, cards, segmented, visibleComposerSurface(bitmap),
-            if (!readingTimeline || detail) detailCaptionPixels(bitmap) else IntArray(0))
+            if (!readingTimeline || detail) detailCaptionPixels(bitmap) else IntArray(0),
+            menuBands.mapNotNull { band -> visibleMenuHeart(bitmap, band)?.let { band to it } }.toMap())
     } finally {
         bitmap.recycle()
     }
@@ -333,6 +333,35 @@ private fun visibleMenuBands(bitmap: Bitmap, dots: List<Pair<Int, Int>>): List<I
     }
 }
 
+/** On the verified two-action menu, the heart is either a white outline or filled red. */
+private fun visibleMenuHeart(bitmap: Bitmap, band: IntRange): Boolean? {
+    val rows = band.first + 6..band.last - 6
+    var red = 0
+    var white = 0
+    var outlineColumns = 0
+    for (x in 448..520) {
+        var hasOutline = false
+        for (y in rows) {
+            val color = pixel(bitmap, x, y)
+            val r = Color.red(color)
+            val g = Color.green(color)
+            val b = Color.blue(color)
+            if (r >= 165 && r - g >= 65 && r - b >= 55) red++
+            if (x >= 473 && minOf(r, g, b) >= 170) {
+                hasOutline = true
+                white++
+            }
+        }
+        if (hasOutline) outlineColumns++
+    }
+    val center = Color.red(pixel(bitmap, 498, (band.first + band.last) / 2))
+    return when {
+        red >= 160 && outlineColumns < 15 -> true
+        red <= 4 && white >= 75 && outlineColumns >= 30 && center in 45..100 -> false
+        else -> null
+    }
+}
+
 /** The same two blue dots span multiple rows of the button on the observed detail layout. */
 private fun visibleMenuDots(bitmap: Bitmap): List<Pair<Int, Int>> {
     val width = bitmap.width - 1
@@ -372,7 +401,7 @@ private fun clean(text: String): String = Normalizer.normalize(text, Normalizer.
 private fun compact(text: String): String = clean(text).replace(spaces, "")
 
 // OCR sometimes includes the outline icon in the same line as its button text.
-private fun menuControlText(text: String): String = compact(text).trimStart('口', '□', '○', '♡', '♥', '❤', '\uFE0F')
+private fun menuControlText(text: String): String = compact(text).trimStart('口', '囗', '□', '○', '♡', '♥', '❤', '\uFE0F')
 
 private fun detailHeader(line: Line) = compact(line.text) in detailLabels && line.x in 245..755 && line.y in 20..106
 private fun Frame.hasDetailHeader() = lines.any(::detailHeader)
@@ -388,6 +417,10 @@ private fun detailCaptionPixels(bitmap: Bitmap) = IntArray(32 * 14) { index ->
 
 private fun sameDetailCaption(first: IntArray, second: IntArray): Boolean = first.size == second.size &&
     first.count { Color.red(it) < 170 } >= 12 && first.contentEquals(second)
+
+private fun sameDetail(first: Detail, second: Detail): Boolean = first.target == second.target &&
+    first.stamp == second.stamp && (sameTitle(first.post.title, second.post.title) ||
+        sameDetailCaption(first.captionPixels, second.captionPixels))
 
 /** The white comment field, darker footer, and disabled send button form a distinct composer on this layout. */
 private fun visibleComposerSurface(bitmap: Bitmap): Boolean {
@@ -801,10 +834,11 @@ private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
     val caption = sameDetailCaption(frame.detailCaptionPixels, detail.captionPixels) ||
         frame.lines.any { it.y < detail.dateLine.y - 12 && sameTitle(it.text, detail.post.title) }
     val popup = frame.menuBands.firstOrNull { abs((it.first + it.last) / 2 - detail.dateLine.y) <= 35 }
+    val visualState = frame.menuHearts[popup]
     val row = frame.lines.filter { abs(it.y - detail.dateLine.y) <= 34 && (popup == null || it.y in popup) }
     Log.i(TAG, "stage=action_menu author=$author composer=$composer anchor=$detailAnchor caption=$caption " +
         "popup=${popup != null} likeLabels=${row.count { menuControlText(it.text) in (likeLabels + likedLabels) }} " +
-        "comments=${row.count { menuControlText(it.text) in commentLabels }}")
+        "comments=${row.count { menuControlText(it.text) in commentLabels }} heart=$visualState")
     if (frame.windowId != detail.windowId || !author || !composer || !detailAnchor || !caption) return null
     val comments = row.filter { menuControlText(it.text) in commentLabels && it.x in 555..890 }
     val actions = row.filter { candidate ->
@@ -812,7 +846,11 @@ private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
             comments.any { it.x - candidate.x in 95..360 && abs(it.y - candidate.y) <= 19 }
     }
     val states = actions.map { menuControlText(it.text) in likedLabels }.distinct()
-    if (states.size == 1) return LikeMenu(actions.first(), states.single())
+    if (states.size == 1) {
+        val state = states.single()
+        if (visualState != null && visualState != state) return null
+        return LikeMenu(actions.first(), state)
+    }
     if (actions.isNotEmpty() || popup == null) return null
 
     // Local OCR can place both controls in the same line. Use the popup's left half only after both exact labels match.
@@ -824,11 +862,13 @@ private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
             else LikeMenu(Line(label, 455, popup.first, 605, popup.last), label in likedLabels)
         }
     }
-    return combined
+    if (combined != null && (visualState == null || combined.liked == visualState)) return combined
+    if (combined != null || visualState == null || comments.isEmpty()) return null
+    return LikeMenu(Line("", 468, popup.first, 604, popup.last), visualState)
 }
 
 private suspend fun openLikeMenu(app: MikaApp, service: ScreenAccessibility, frame: Frame, detail: Detail): Frame? {
-    val verified = parseDetail(frame, detail.target)?.takeIf { it.identity == detail.identity } ?: return null
+    val verified = parseDetail(frame, detail.target)?.takeIf { sameDetail(it, detail) } ?: return null
     val buttons = frame.controls.filter { it.x >= 865 && abs(it.y - verified.dateLine.y) <= 19 &&
         it.right - it.left in 8..150 && it.bottom - it.top in 8..85 && it.text in menuLabels }.distinctBy { it.x to it.y }
     val position = buttons.singleOrNull()?.let { it.x to it.y } ?: frame.dots
