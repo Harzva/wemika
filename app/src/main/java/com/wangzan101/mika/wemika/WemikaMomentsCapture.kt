@@ -130,6 +130,7 @@ private data class Frame(
     val windowId: Int, val generation: Long, val menuBands: List<IntRange>,
     val treeLines: Int, val ocrLines: Int, val sidebarLines: Int, val anchorLines: Int,
     val timelineCards: List<TimelineCard>, val segmentedDates: List<TimelineDate>,
+    val composerSurface: Boolean,
 )
 
 private data class Detail(
@@ -179,7 +180,7 @@ private suspend fun readInitialView(app: MikaApp, service: ScreenAccessibility, 
             "cover=${owner == TimelineOwner.Cover} header=${frame.hasDetailHeader()} detail=${detail != null} " +
             "dates=${timelineDates(frame).size} rows=${page?.rows?.size ?: 0} " +
             "segmented=${frame.segmentedDates.size} dots=${frame.dots.isNotEmpty()} " +
-            "stamp=${frame.lines.any(::isDetailStamp)} composer=${frame.lines.any(::isDetailComposer)}")
+            "stamp=${frame.lines.any(::isDetailStamp)} composer=${frame.hasDetailComposer()}")
         val observation = InitialView(frame, detail, page?.takeIf { it.rows.isNotEmpty() })
         if (detail != null || observation.timeline != null) return observation
         latest = observation
@@ -252,7 +253,7 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
         if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
         return Frame((text + sidebar + anchors + toolbar + detailFields + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
             controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size,
-            anchors.size + toolbar.size, cards, segmented)
+            anchors.size + toolbar.size, cards, segmented, visibleComposerSurface(bitmap))
     } finally {
         bitmap.recycle()
     }
@@ -362,9 +363,23 @@ private fun Frame.hasAuthor(target: String) = lines.any { it.text == target && i
 private fun isDetailStamp(line: Line) = line.x <= 670 && detailDate.matches(compact(line.text))
 private val composerLabels = listOf("发表评论", "發表評論", "Comment")
 private fun isDetailComposer(line: Line) = line.y >= 760 && composerLabels.any { compact(line.text).startsWith(it) }
+private fun Frame.hasDetailComposer() = composerSurface || lines.any(::isDetailComposer)
+
+/** The white comment field, darker footer, and disabled send button form a distinct composer on this layout. */
+private fun visibleComposerSurface(bitmap: Bitmap): Boolean {
+    fun shade(x: Int, y: Int, range: IntRange): Boolean {
+        val sample = pixel(bitmap, x, y)
+        val red = Color.red(sample)
+        return red in range && abs(red - Color.green(sample)) <= 3 && abs(red - Color.blue(sample)) <= 3
+    }
+    return listOf(899, 912, 925).all { y ->
+        shade(23, y, 240..251) && listOf(320, 480).all { shade(it, y, 253..255) } &&
+            shade(851, y, 223..240) && shade(953, y, 223..240)
+    } && shade(23, 868, 253..255) && shade(320, 936, 240..251)
+}
 
 private fun parseDetail(frame: Frame, target: String): Detail? {
-    if (frame.lines.none(::isDetailComposer)) return null
+    if (!frame.hasDetailComposer()) return null
     val author = frame.lines.filter { it.text == target && it.left < 560 && it.y in 90..410 }.minByOrNull { it.y } ?: return null
     val dated = frame.lines.mapNotNull { line ->
         val values = detailDate.matchEntire(compact(line.text))?.groupValues?.drop(1)?.map(String::toInt)
@@ -757,7 +772,7 @@ private suspend fun scrollTimeline(app: MikaApp, service: ScreenAccessibility, f
 private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
     // The open popup can cover the timestamp. Retain the previously verified action row and post identity.
     if (frame.windowId != detail.windowId || !frame.hasAuthor(detail.target) ||
-        frame.lines.none(::isDetailComposer) ||
+        !frame.hasDetailComposer() ||
         (!frame.hasDetailHeader() && frame.dots.none { abs(it.second - detail.dateLine.y) <= 18 }) ||
         frame.lines.none { it.y < detail.dateLine.y - 12 && sameTitle(it.text, detail.post.title) }) return null
     val popup = frame.menuBands.firstOrNull { abs((it.first + it.last) / 2 - detail.dateLine.y) <= 35 }
