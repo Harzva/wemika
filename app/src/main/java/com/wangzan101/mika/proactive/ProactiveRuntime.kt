@@ -15,6 +15,7 @@ import android.service.notification.StatusBarNotification
 import android.text.format.DateUtils
 import android.util.Log
 import com.wangzan101.mika.R
+import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.core.proactive.CatchUp
 import com.wangzan101.mika.core.proactive.GrantResult
 import com.wangzan101.mika.core.proactive.ListenerGrant
@@ -609,6 +610,9 @@ class ProactiveRuntime(
         val admitted = dedup.admit(r) ?: return
         prefs.dedup = dedup.encode()
         inbox.add(r)
+        if (r.packageName == "com.tencent.mm") {
+            (app as? MikaApp)?.wemika?.onWeChatNotification(app, r)
+        }
         // 归纳拿这回才见到的那几条消息(会话样式的通知),不只是通知的正文
         learn.capture(r, admitted.newMessages)
     }

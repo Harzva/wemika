@@ -257,6 +257,12 @@
                 android:value="ongoing" />
         </service>
 
+        <!-- WeMika: user-started foreground loop that polls enrolled WeChat contacts through TaskService. -->
+        <service
+            android:name=".wemika.WemikaPollingService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <service
             android:name=".task.TaskService"
             android:exported="false"
