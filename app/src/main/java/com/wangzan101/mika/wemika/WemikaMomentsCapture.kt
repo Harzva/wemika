@@ -6,12 +6,15 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.cap.phone.a11y.PhoneOcr
 import com.wangzan101.mika.cap.phone.a11y.ScreenAccessibility
 import com.wangzan101.mika.cap.phone.a11y.ScreenReader
+import com.wangzan101.mika.core.screen.uistate.VisibleTextLine
+import com.wangzan101.mika.core.screen.uistate.normalize
 import com.wangzan101.mika.settings.FeatureFlags
 import com.wangzan101.mika.settings.MikaPause
 import java.text.Normalizer
@@ -28,6 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal data class WemikaMomentPost(
     val date: String?, val title: String, val kind: String, val liked: Boolean? = null,
     val publishedTime: String? = null, val complete: Boolean = true,
+    val mediaSource: String? = null,
 )
 
 internal enum class WemikaMomentsCoverage { SelectedPost, VisibleEnd, Partial }
@@ -41,17 +45,22 @@ internal data class WemikaMomentsCapture(
 )
 
 private const val MAIN = Display.DEFAULT_DISPLAY
+private const val TAG = "WeMikaMoments"
 private const val MAX_TIMELINE_PAGES = 8
 private val captureLock = Mutex()
 private val minuteOfDay = DateTimeFormatter.ofPattern("HH:mm")
 private val detailDate = Regex("(\\d{4})年(\\d{1,2})月(\\d{1,2})日(\\d{1,2}):(\\d{2})")
-private val timelineDate = Regex("(\\d{2})(\\d{1,2})月")
+private val groupedTimelineDate = Regex("(\\d{1,2})\\s+(\\d{1,2})\\s*月")
+private val joinedTimelineDate = Regex("(\\d{2,4})月")
 private val timelineDay = Regex("\\d{1,2}")
-private val timelineMonth = Regex("(\\d{1,2})月")
+private val timelineMonth = Regex("([1-9]|1[0-2])月")
+private val videoTimelineSource = Regex("(.{1,90})的(?:视频|影片|視頻)")
+private val videoDetailSource = Regex("(?:视频号|視頻號)\\s*[·•・]\\s*(.{1,90})")
 private val timelineYear = Regex("(\\d{4})年")
 private val website = Regex("(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(?:/[^\\s]*)?")
 private val endOfTimeline = Regex("(?:朋友|对方|對方)?[仅僅]展示.*(?:朋友圈|動態|动态)[。.]?|(?:没有更多|沒有更多|已显示全部|已顯示全部)(?:朋友圈|内容|內容|动态|動態)[。.]?")
 private val spaces = Regex("\\s+")
+private val trailingEllipsis = Regex("(?:\\.{2,}|[…⋯‥])+$")
 private val detailLabels = setOf("详情", "詳情", "Details")
 private val commentLabels = setOf("评论", "評論", "Comment")
 private val likeLabels = setOf("赞", "讚", "Like")
@@ -65,15 +74,17 @@ internal suspend fun captureWemikaMoments(app: MikaApp, contact: String, request
         require(target.isNotEmpty()) { "请先填写微信联系人名称" }
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { "朋友圈读取需要 Android 11 或更新版本" }
         val service = checkNotNull(ScreenAccessibility.instance.value) { "请先在系统设置中开启 WeMika 无障碍服务" }
-        val initial = withTimeoutOrNull(25_000) {
+        val ready = withTimeoutOrNull(25_000) {
             while (wechatWindows(app, service) == null) delay(160)
-            readMoments(app, service)
-        } ?: error("请从最近任务切回已选中的微信朋友圈")
+            true
+        }
+        check(ready == true) { "请从最近任务切回已选中的微信朋友圈" }
 
-        val detail = parseDetail(initial, target)
+        val (initial, detail, timeline) = readInitialView(app, service, target, requestLike)
         if (detail == null) {
             check(!requestLike) { "请先打开该联系人的一条朋友圈详情，再确认点赞" }
-            return@withLock readTimeline(app, service, initial, target)
+            val verified = checkNotNull(timeline) { "请打开该联系人的个人朋友圈顶部，核对可见姓名后重试" }
+            return@withLock readTimeline(app, service, initial, target, verified)
         }
 
         var frame = initial
@@ -114,6 +125,7 @@ private data class Line(val text: String, val left: Int, val top: Int, val right
 private data class Frame(
     val lines: List<Line>, val controls: List<Line>, val dots: List<Pair<Int, Int>>, val width: Int, val height: Int,
     val windowId: Int, val generation: Long, val menuBands: List<IntRange>,
+    val treeLines: Int, val ocrLines: Int, val sidebarLines: Int, val anchorLines: Int,
 )
 
 private data class Detail(
@@ -123,6 +135,8 @@ private data class Detail(
 }
 
 private data class LikeMenu(val label: Line, val liked: Boolean)
+
+private data class InitialView(val frame: Frame, val detail: Detail?, val timeline: TimelinePage?)
 
 private class MomentsPageChanging : IllegalStateException("微信页面仍在切换，请回到目标朋友圈后重试")
 
@@ -143,10 +157,38 @@ private fun wechatWindows(app: MikaApp, service: ScreenAccessibility): List<Acce
         .takeIf { it.isNotEmpty() }
 }
 
-private suspend fun readMoments(app: MikaApp, service: ScreenAccessibility): Frame {
+private suspend fun readInitialView(app: MikaApp, service: ScreenAccessibility, target: String, requestLike: Boolean): InitialView {
+    var latest: InitialView? = null
+    repeat(3) { attempt ->
+        val frame = try {
+            readMoments(app, service, target, readingTimeline = !requestLike)
+        } catch (_: MomentsPageChanging) {
+            Log.i(TAG, "stage=initial reason=transition attempt=${attempt + 1}")
+            delay(450)
+            return@repeat
+        }
+        val detail = parseDetail(frame, target)
+        val page = if (detail == null && !requestLike) parseTimeline(frame, target) else null
+        val owner = timelineOwner(frame.lines, target)
+        Log.i(TAG, "stage=initial attempt=${attempt + 1} tree=${frame.treeLines} ocr=${frame.ocrLines} " +
+            "sidebar=${frame.sidebarLines} anchorOcr=${frame.anchorLines} owner=${owner != null || frame.hasAuthor(target)} " +
+            "cover=${owner == TimelineOwner.Cover} header=${frame.hasDetailHeader()} detail=${detail != null} " +
+            "dates=${timelineDates(frame).size} rows=${page?.rows?.size ?: 0}")
+        val observation = InitialView(frame, detail, page?.takeIf { it.rows.isNotEmpty() })
+        if (detail != null || observation.timeline != null) return observation
+        latest = observation
+        if (attempt < 2) delay(475)
+    }
+    Log.i(TAG, "stage=stop reason=initial_unverified")
+    return latest ?: throw MomentsPageChanging()
+}
+
+private suspend fun readMoments(
+    app: MikaApp, service: ScreenAccessibility, target: String? = null, readingTimeline: Boolean = false,
+): Frame {
     repeat(4) { attempt ->
         try {
-            return readMomentFrame(app, service)
+            return readMomentFrame(app, service, target, readingTimeline)
         } catch (e: MomentsPageChanging) {
             if (attempt == 3) throw e
             delay(400)
@@ -155,45 +197,72 @@ private suspend fun readMoments(app: MikaApp, service: ScreenAccessibility): Fra
     throw MomentsPageChanging()
 }
 
-private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility): Frame {
+private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, target: String?, readingTimeline: Boolean): Frame {
     val windows = wechatWindows(app, service) ?: throw MomentsPageChanging()
     val windowId = windows.first().id
     val generation = ScreenAccessibility.windowGeneration()
     val shot = service.takeMainScreenshot() as? ScreenAccessibility.MainShot.Ok ?: error("无法读取微信屏幕")
     val bitmap = shot.bitmap
-    val width = bitmap.width
-    val height = bitmap.height
-    val dots: List<Pair<Int, Int>>
-    val menuBands: List<IntRange>
-    val recognized = try {
+    try {
+        val width = bitmap.width
+        val height = bitmap.height
         val visibleSamples = (1..9).sumOf { row -> (1..9).count { column ->
             val rgb = bitmap.getPixel(width * column / 10, height * row / 10)
             ((rgb shr 16) and 255) + ((rgb shr 8) and 255) + (rgb and 255) >= 36
         } }
         check(visibleSamples >= 8) { "微信当前页面不可截图" }
-        if (wechatWindows(app, service)?.firstOrNull()?.id != windowId ||
-            ScreenAccessibility.windowGeneration() != generation) throw MomentsPageChanging()
-        dots = visibleMenuDots(bitmap)
-        menuBands = visibleMenuBands(bitmap, dots)
-        try {
-            withTimeoutOrNull(4_500) { PhoneOcr.read(bitmap.copy(Bitmap.Config.ARGB_8888, false)) }.orEmpty()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyList()
+        if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
+        val dots = visibleMenuDots(bitmap)
+        val menuBands = visibleMenuBands(bitmap, dots)
+        val entries = ScreenReader.read(windows, width, height).entries
+        val text = entries.filterNot { it.element.secret }.mapNotNull { line(it.element.name, it.element.bounds) }
+        val controls = entries.filter { it.element.clickable && !it.element.secret }
+            .mapNotNull { line(it.element.name, it.element.bounds, allowEmpty = true) }
+        val full = recognize(bitmap.copy(Bitmap.Config.ARGB_8888, false), 4_500).mapNotNull { line(it.text, it.bounds) }
+        val visible = text + full
+        val detail = visible.any(::detailHeader)
+        val sidebar = if (readingTimeline && !detail) {
+            if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
+            recognizeRegion(bitmap, 0, 100, 188, 940)
+        } else emptyList()
+        val anchors = when {
+            target == null -> emptyList()
+            detail && visible.none { it.text == target && it.y in 90..410 } ->
+                recognizeRegion(bitmap, 95, 78, 655, 450)
+            readingTimeline && !detail && timelineOwner(visible, target) == null ->
+                recognizeRegion(bitmap, 235, 28, 810, 535)
+            else -> emptyList()
         }
+        if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
+        return Frame((text + sidebar + anchors + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
+            controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size, anchors.size)
     } finally {
         bitmap.recycle()
     }
-    val current = wechatWindows(app, service) ?: throw MomentsPageChanging()
-    if (current.firstOrNull()?.id != windowId || ScreenAccessibility.windowGeneration() != generation) throw MomentsPageChanging()
-    val entries = ScreenReader.read(current, width, height).entries
-    val text = entries.filterNot { it.element.secret }.mapNotNull { line(it.element.name, it.element.bounds) }
-    val ocr = recognized.mapNotNull { line(it.text, it.bounds) }
-    val controls = entries.filter { it.element.clickable && !it.element.secret }
-        .mapNotNull { line(it.element.name, it.element.bounds, allowEmpty = true) }
-    return Frame((text + ocr).distinctBy { Triple(it.text, it.x / 12, it.y / 12) }, controls, dots,
-        width, height, windowId, generation, menuBands)
+}
+
+private suspend fun recognize(bitmap: Bitmap, timeoutMs: Long): List<VisibleTextLine> = try {
+    withTimeoutOrNull(timeoutMs) { PhoneOcr.read(bitmap) }.orEmpty()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    emptyList()
+}
+
+private suspend fun recognizeRegion(bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int): List<Line> {
+    val x = bitmap.width * left / 999
+    val y = bitmap.height * top / 999
+    val width = bitmap.width * right / 999 - x
+    val height = bitmap.height * bottom / 999 - y
+    val region = Bitmap.createBitmap(bitmap, x, y, width, height)
+    return recognize(region, 3_200).mapNotNull { result ->
+        if (result.bounds.size != 4) return@mapNotNull null
+        val bounds = result.bounds.mapIndexed { index, value ->
+            if (index % 2 == 0) normalize(x + value * (width - 1) / 999, bitmap.width)
+            else normalize(y + value * (height - 1) / 999, bitmap.height)
+        }
+        line(result.text, bounds)
+    }
 }
 
 /** Identify the two-action dark popup immediately left of a verified dots button. */
@@ -252,7 +321,8 @@ private fun compact(text: String): String = clean(text).replace(spaces, "")
 // OCR sometimes includes the outline icon in the same line as its button text.
 private fun menuControlText(text: String): String = compact(text).trimStart('口', '□', '○', '♡', '♥', '❤', '\uFE0F')
 
-private fun Frame.hasDetailHeader() = lines.any { it.text in detailLabels && it.x in 250..750 && it.y in 20..105 }
+private fun detailHeader(line: Line) = line.text in detailLabels && line.x in 250..750 && line.y in 20..105
+private fun Frame.hasDetailHeader() = lines.any(::detailHeader)
 private fun Frame.hasAuthor(target: String) = lines.any { it.text == target && it.left < 560 && it.y in 90..410 }
 
 private fun parseDetail(frame: Frame, target: String): Detail? {
@@ -267,9 +337,10 @@ private fun parseDetail(frame: Frame, target: String): Detail? {
     val parts = frame.lines.filter { it.y > author.y + 13 && it.y < dated.first.y - 8 && it.left >= 90 }
         .sortedBy { it.y }
     val caption = parts.firstOrNull { usableTitle(it.text) }?.text ?: return null
+    val mediaSource = mediaSource(parts, videoDetailSource)
     val post = WemikaMomentPost(
         dated.second.toLocalDate().toString(), caption.take(500), momentKind(parts, caption),
-        publishedTime = dated.second.format(minuteOfDay), complete = titleComplete(caption),
+        publishedTime = dated.second.format(minuteOfDay), complete = titleComplete(caption), mediaSource = mediaSource,
     )
     return Detail(target, dated.second, dated.first, post, frame.windowId)
 }
@@ -278,7 +349,11 @@ private fun usableTitle(text: String) = text.isNotBlank() && text !in (commentLa
     !text.startsWith("公众号") && !text.startsWith("公眾號") && !text.startsWith("视频号") && !text.startsWith("視頻號") &&
     !website.matches(compact(text)) && !endOfTimeline.matches(compact(text))
 
-private fun titleComplete(text: String) = text.length <= 500 && !text.endsWith("...") && !text.endsWith("…")
+private fun titleComplete(text: String) = text.length <= 500 && !trailingEllipsis.containsMatchIn(text)
+
+private fun mediaSource(parts: List<Line>, label: Regex): String? = parts.mapNotNull { part ->
+    label.matchEntire(part.text)?.groupValues?.get(1)?.let(::clean)?.takeIf { it.isNotEmpty() && titleComplete(it) }
+}.distinctBy(::compact).singleOrNull()
 
 private fun momentKind(parts: List<Line>, title: String): String = when {
     parts.any { website.matches(compact(it.text)) || it.text.startsWith("公众号") || it.text.startsWith("公眾號") } -> "link"
@@ -292,15 +367,33 @@ private data class TimelineDate(val marker: Line, val day: Int, val month: Int)
 private data class TimelineRow(val day: Int, val month: Int, val explicitYear: Int?, val y: Int, val post: WemikaMomentPost)
 private data class TimelinePage(val rows: List<TimelineRow>, val hasCover: Boolean, val hasEnd: Boolean)
 
-private fun parseTimeline(frame: Frame, target: String): TimelinePage? {
-    val cover = frame.lines.any { it.text == target && it.x >= 560 && it.y in 135..535 }
-    val toolbar = frame.lines.any { it.text == target && it.x in 300..700 && it.y in 25..95 }
-    if ((!cover && !toolbar) || frame.hasDetailHeader()) return null
+private enum class TimelineOwner { Cover, Toolbar }
 
-    val sidebar = frame.lines.filter { it.left < 180 && it.y in 115..918 }
+private fun timelineOwner(lines: List<Line>, target: String): TimelineOwner? = when {
+    lines.any { it.text == target && it.x >= 560 && it.y in 135..535 } -> TimelineOwner.Cover
+    lines.any { it.text == target && it.x in 300..700 && it.y in 25..95 } -> TimelineOwner.Toolbar
+    else -> null
+}
+
+private fun dateLabel(line: Line): TimelineDate? {
+    fun valid(day: String, month: String): TimelineDate? {
+        val dayNumber = day.toIntOrNull()?.takeIf { it in 1..31 } ?: return null
+        val monthNumber = month.toIntOrNull()?.takeIf { it in 1..12 && !month.startsWith('0') } ?: return null
+        return TimelineDate(line, dayNumber, monthNumber)
+    }
+    val separated = groupedTimelineDate.matchEntire(line.text)?.groupValues
+    if (separated != null) return valid(separated[1], separated[2])
+    val digits = joinedTimelineDate.matchEntire(compact(line.text))?.groupValues?.get(1) ?: return null
+    return (1..2).mapNotNull { split ->
+        val month = digits.drop(split)
+        if (month.length !in 1..2) null else valid(digits.take(split), month)
+    }.singleOrNull()
+}
+
+private fun timelineDates(frame: Frame): List<TimelineDate> {
+    val sidebar = frame.lines.filter { it.left < 180 && it.right <= 192 && it.y in 108..932 }
     val candidates = sidebar.mapNotNull { marker ->
-        val combined = timelineDate.matchEntire(compact(marker.text))?.groupValues
-        if (combined != null) TimelineDate(marker, combined[1].toInt(), combined[2].toInt()) else {
+        dateLabel(marker) ?: run {
             val day = compact(marker.text).takeIf(timelineDay::matches)?.toIntOrNull() ?: return@mapNotNull null
             val month = sidebar.firstNotNullOfOrNull { neighbor ->
                 if (neighbor.left !in (marker.left + 10)..(marker.left + 140) || abs(neighbor.y - marker.y) > 17) null
@@ -309,10 +402,18 @@ private fun parseTimeline(frame: Frame, target: String): TimelinePage? {
             TimelineDate(marker, day, month)
         }
     }.filter { it.day in 1..31 && it.month in 1..12 }.sortedBy { it.marker.y }
-    val dates = candidates.fold(mutableListOf<TimelineDate>()) { rows, row ->
+    return candidates.fold(mutableListOf<TimelineDate>()) { rows, row ->
         if (rows.none { it.day == row.day && it.month == row.month && abs(it.marker.y - row.marker.y) < 18 }) rows.add(row)
         rows
-    }
+    }.filter { candidate -> candidates.none { other ->
+        abs(candidate.marker.y - other.marker.y) < 12 && (candidate.day != other.day || candidate.month != other.month)
+    } }
+}
+
+private fun parseTimeline(frame: Frame, target: String): TimelinePage? {
+    val owner = timelineOwner(frame.lines, target) ?: return null
+    if (frame.hasDetailHeader()) return null
+    val dates = timelineDates(frame)
     val headers = frame.lines.filter { it.left < 220 && it.y in 90..925 }.mapNotNull {
         timelineYear.matchEntire(compact(it.text))?.groupValues?.get(1)?.toIntOrNull()?.let { year -> it.y to year }
     }.sortedBy { it.first }
@@ -324,16 +425,16 @@ private fun parseTimeline(frame: Frame, target: String): TimelinePage? {
         val title = parts.firstOrNull { usableTitle(it.text) }?.text ?: return@mapIndexedNotNull null
         val year = headers.lastOrNull { it.first < marker.y - 4 }?.second
         TimelineRow(row.day, row.month, year, marker.y, WemikaMomentPost(null, title.take(500), momentKind(parts, title),
-            complete = titleComplete(title)))
+            complete = titleComplete(title), mediaSource = mediaSource(parts, videoTimelineSource)))
     }
     val end = frame.lines.any { it.x in 240..760 && it.y in 300..925 &&
         it.y > (rows.lastOrNull()?.y ?: 0) && endOfTimeline.matches(compact(it.text)) }
-    return TimelinePage(rows, cover, end)
+    return TimelinePage(rows, owner == TimelineOwner.Cover, end)
 }
 
 private fun sameTitle(first: String, second: String): Boolean {
-    val a = compact(first).trimEnd('.', '…')
-    val b = compact(second).trimEnd('.', '…')
+    val a = compact(first).replace(trailingEllipsis, "")
+    val b = compact(second).replace(trailingEllipsis, "")
     if (a.isEmpty() || b.isEmpty()) return false
     if (a == b) return true
     return (a.length >= 8 && !titleComplete(first) && b.startsWith(a)) ||
@@ -369,9 +470,9 @@ private fun dateRows(rows: List<TimelineRow>, lastDate: LocalDate?, coverYear: I
     }
 }
 
-private suspend fun readTimeline(app: MikaApp, service: ScreenAccessibility, initial: Frame, target: String): WemikaMomentsCapture {
-    val firstPage = parseTimeline(initial, target)
-    check(firstPage != null && firstPage.rows.isNotEmpty()) { "请打开该联系人的个人朋友圈顶部，核对可见姓名后重试" }
+private suspend fun readTimeline(
+    app: MikaApp, service: ScreenAccessibility, initial: Frame, target: String, firstPage: TimelinePage,
+): WemikaMomentsCapture {
     val today = LocalDate.now()
     val coveredTop = firstPage.hasCover
     var frame = initial
@@ -380,30 +481,51 @@ private suspend fun readTimeline(app: MikaApp, service: ScreenAccessibility, ini
     val captured = recent.toMutableList()
     var pages = 1
     var stationary = false
+    var stopReason = "page_limit"
     while (!page.hasEnd && pages < MAX_TIMELINE_PAGES) {
         val current = frame
         val nextFrame = try {
-            withTimeoutOrNull(8_000) {
+            withTimeoutOrNull(12_000) {
                 if (!scrollTimeline(app, service, current)) return@withTimeoutOrNull null
                 delay(575)
-                readMoments(app, service)
+                readMoments(app, service, target, readingTimeline = true)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: IllegalStateException) {
             null
-        } ?: break
-        if (nextFrame.windowId != current.windowId || nextFrame.width != current.width || nextFrame.height != current.height) break
-        val next = parseTimeline(nextFrame, target) ?: break
+        }
+        if (nextFrame == null) {
+            stopReason = "frame_unavailable"
+            break
+        }
+        if (nextFrame.windowId != current.windowId || nextFrame.width != current.width || nextFrame.height != current.height) {
+            stopReason = "window_changed"
+            break
+        }
+        val next = parseTimeline(nextFrame, target)
+        Log.i(TAG, "stage=page page=${pages + 1} tree=${nextFrame.treeLines} ocr=${nextFrame.ocrLines} " +
+            "sidebar=${nextFrame.sidebarLines} owner=${next != null} dates=${timelineDates(nextFrame).size} rows=${next?.rows?.size ?: 0}")
+        if (next == null) {
+            stopReason = "page_unverified"
+            break
+        }
         if (sameTimelineViewport(recent, next.rows)) {
             if (next.hasEnd) page = next
-            if (stationary || next.hasEnd) break
+            if (stationary || next.hasEnd) {
+                stopReason = "stationary"
+                break
+            }
             stationary = true
             frame = nextFrame
             continue
         }
         stationary = false
-        val overlap = timelineOverlap(recent, next.rows) ?: break
+        val overlap = timelineOverlap(recent, next.rows)
+        if (overlap == null) {
+            stopReason = "overlap_unverified"
+            break
+        }
         val newestMatch = recent[recent.size - overlap]
         val previousDate = newestMatch.post.date?.let(LocalDate::parse)
         val dated = dateRows(next.rows, previousDate, null, today)
@@ -416,16 +538,17 @@ private suspend fun readTimeline(app: MikaApp, service: ScreenAccessibility, ini
     }
     val coverage = if (coveredTop && page.hasEnd && captured.all { it.post.date != null }) WemikaMomentsCoverage.VisibleEnd
         else WemikaMomentsCoverage.Partial
+    Log.i(TAG, "stage=stop reason=${if (page.hasEnd) "visible_end" else stopReason} pages=$pages rows=${captured.size}")
     return WemikaMomentsCapture(captured.map { it.post }, pages, coverage)
 }
 
 private suspend fun scrollTimeline(app: MikaApp, service: ScreenAccessibility, frame: Frame): Boolean {
     if (!currentFrame(app, service, frame)) return false
     val path = Path().apply {
-        moveTo(frame.width * .52f, frame.height * .86f)
-        lineTo(frame.width * .52f, frame.height * .48f)
+        moveTo(frame.width * .52f, frame.height * .80f)
+        lineTo(frame.width * .52f, frame.height * .50f)
     }
-    return service.gesture(MAIN, path, 510)
+    return service.gesture(MAIN, path, 650)
 }
 
 private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
@@ -470,4 +593,7 @@ private suspend fun tap(app: MikaApp, service: ScreenAccessibility, frame: Frame
         service.taps(MAIN, x * (frame.width - 1) / 999f, y * (frame.height - 1) / 999f, 1, 65, 0)
 
 private fun currentFrame(app: MikaApp, service: ScreenAccessibility, frame: Frame): Boolean =
-    wechatWindows(app, service)?.firstOrNull()?.id == frame.windowId && ScreenAccessibility.windowGeneration() == frame.generation
+    currentWindow(app, service, frame.windowId, frame.generation)
+
+private fun currentWindow(app: MikaApp, service: ScreenAccessibility, windowId: Int, generation: Long): Boolean =
+    wechatWindows(app, service)?.firstOrNull()?.id == windowId && ScreenAccessibility.windowGeneration() == generation

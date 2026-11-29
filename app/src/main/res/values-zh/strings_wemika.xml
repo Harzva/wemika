@@ -22,7 +22,7 @@
     <string name="wemika_crm_no_sample">暂无数据</string>
     <string name="wemika_crm_dimension">%1$s · %2$s</string>
     <string name="wemika_moments_title">朋友圈档案</string>
-    <string name="wemika_moments_help">先在微信打开目标联系人的朋友圈或一条动态。开始采集后，在最近任务里切回微信，WeMika 会把可见动态存到本机。</string>
+    <string name="wemika_moments_help">先在微信打开联系人的个人朋友圈。点采集后，从最近任务切回微信，WeMika 会翻页并归档到本机。点赞时先打开那条动态的详情。</string>
     <string name="wemika_moments_grant">开启无障碍服务</string>
     <string name="wemika_moments_collect">采集可见动态</string>
     <string name="wemika_moments_review">查看档案</string>

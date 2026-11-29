@@ -137,7 +137,7 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
         if (date == null || date != partial.date || kind != partial.kind) return false
         if (publishedTime != null && partial.publishedTime != null && publishedTime != partial.publishedTime) return false
         if (mediaSource != null && partial.mediaSource != null && mediaSource != partial.mediaSource) return false
-        val prefix = partial.caption().text.trimEnd('.').trimEnd()
+        val prefix = partial.caption().text.trimEnd('.', '…', '⋯').trimEnd()
         return prefix.isNotEmpty() && caption().text.startsWith(prefix)
     }
 
@@ -177,7 +177,7 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
         val occurrences: Int = 1,
         val mediaSource: String? = null,
     ) {
-        val hasFullTitle: Boolean get() = complete ?: !caption().text.endsWith("...")
+        val hasFullTitle: Boolean get() = complete ?: caption().text.let { !it.endsWith("...") && !it.endsWith('⋯') }
 
         fun caption() = Caption(date, kind, canonicalText(title))
 
