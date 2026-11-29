@@ -19,6 +19,13 @@ import com.wangzan101.mika.core.cap.image.SavedImage
 import com.wangzan101.mika.core.cap.image.StoredImage
 import com.wangzan101.mika.core.cap.transcribe.TranscribePort
 import com.wangzan101.mika.core.cap.transcribe.Transcript
+import com.wangzan101.mika.core.cap.wemika.InMemoryWemikaStore
+import com.wangzan101.mika.core.cap.wemika.IncomingMessage
+import com.wangzan101.mika.core.cap.wemika.ReplyMode
+import com.wangzan101.mika.core.cap.wemika.WemikaContact
+import com.wangzan101.mika.core.cap.wemika.WemikaDomain
+import com.wangzan101.mika.core.cap.wemika.WemikaOutboundSender
+import com.wangzan101.mika.core.cap.wemika.WemikaReplyGenerator
 import com.wangzan101.mika.core.model.GeneratedImage
 import com.wangzan101.mika.core.model.ImageCapabilities
 import com.wangzan101.mika.core.model.ImageReference
@@ -107,9 +114,21 @@ class ToolRiskTest {
                 "list_device_files", "copy_device_file", "search_device_files", "list_device_directory_hints", "update_device_directory_description",
                 "audio_generate", "audio_save", "audio_transcribe", "speak",
                 "image_generate", "image_edit", "image_save",
-                "video_frames", "video_info", "video_save", "video_generate", "wechat_send_owner")
+                "video_frames", "video_info", "video_save", "video_generate", "wechat_send_owner", "wemika_wechat")
         assertEquals(refused, allTools().filter { !it.readOnly }.map { it.name }.toSet())
-        // root 命令、通话工具都只在给了端口时登记:各给一个,所有工具都在
+        val wemikaStore = InMemoryWemikaStore()
+        val wemikaDomain = WemikaDomain(
+            contacts = wemikaStore,
+            conversations = wemikaStore,
+            monitorStates = wemikaStore,
+            replyGenerator = object : WemikaReplyGenerator {
+                override fun generate(contact: WemikaContact, incoming: IncomingMessage) = error("read call reached WeMika reply generator")
+            },
+            outbound = object : WemikaOutboundSender {
+                override fun send(target: String, text: String, mode: ReplyMode) = error("read call reached WeMika sender")
+            },
+        )
+        // 按任务配置登记的工具也需要装配,才能验证分发器的只读限制。
         val d = toolDispatcher(FakeScreen(), audio = NoAudioPort, audioSaveEnabled = true, audioSpeakTool = true, transcribe = NoTranscribePort,
             image = NoImagePort, imageSaveEnabled = true, video = NoVideoPort, videoGeneration = NoVideoGeneration, root = object : com.wangzan101.mika.core.cap.root.RootPort {
             override suspend fun run(command: String, timeoutMs: Long) = com.wangzan101.mika.core.cap.root.RootRun.Unavailable
@@ -125,7 +144,7 @@ class ToolRiskTest {
             override suspend fun takeover() = JsonObject(emptyMap())
         }, wechatOwner = com.wangzan101.mika.core.cap.wechat.WechatOwnerPort {
             com.wangzan101.mika.core.cap.wechat.WechatOwnerResult(com.wangzan101.mika.core.cap.wechat.WechatOwnerResult.Status.Unavailable)
-        })
+        }, wemikaDomain = wemikaDomain)
         for (name in names) {
             val r = d.executeRead(Part.ToolCall("c", name, "{}")).content
             assertEquals(name, name in refused, r["error"] == JsonPrimitive("not_a_read"))
