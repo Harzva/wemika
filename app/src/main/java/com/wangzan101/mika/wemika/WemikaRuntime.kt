@@ -37,6 +37,7 @@ class WemikaRuntime(filesDir: File) {
     }
 
     private val store = JsonWemikaStore(File(filesDir, "wemika/crm-state.json"))
+    internal val moments by lazy { WemikaMomentsRuntime(filesDir) }
     private val seenNotificationKeys = LinkedHashSet<NotificationIdentity>()
     private var lastStartMs: Long? = null
     private var pollCursor = 0

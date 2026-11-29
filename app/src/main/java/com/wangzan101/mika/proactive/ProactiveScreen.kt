@@ -64,6 +64,7 @@ import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
 import com.wangzan101.mika.wemika.WemikaPollingService
 import com.wangzan101.mika.wemika.WemikaCrmDialog
+import com.wangzan101.mika.wemika.WemikaMomentsDialog
 import com.wangzan101.mika.wemika.WemikaNoticeListener
 import com.wangzan101.mika.wemika.WemikaRuntime
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,7 @@ import kotlinx.coroutines.withContext
 private fun WemikaPollingCard() {
     val context = LocalContext.current
     var crmOpen by rememberSaveable { mutableStateOf(false) }
+    var momentsOpen by rememberSaveable { mutableStateOf(false) }
     var authorized by remember(context) { mutableStateOf(WemikaNoticeListener.authorized(context)) }
     LifecycleResumeEffect(context) {
         authorized = WemikaNoticeListener.authorized(context)
@@ -126,8 +128,14 @@ private fun WemikaPollingCard() {
         ListRow(null, stringResource(R.string.wemika_crm_title), onClick = { crmOpen = true }) {
             RowChevron()
         }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            ListRow(null, stringResource(R.string.wemika_moments_title), onClick = { momentsOpen = true }) {
+                RowChevron()
+            }
+        }
     }
     if (crmOpen) WemikaCrmDialog(onClose = { crmOpen = false })
+    if (momentsOpen) WemikaMomentsDialog { momentsOpen = false }
 }
 
 /**
