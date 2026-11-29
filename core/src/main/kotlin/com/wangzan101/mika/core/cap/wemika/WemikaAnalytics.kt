@@ -2,7 +2,6 @@ package com.wangzan101.mika.core.cap.wemika
 
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.exp
 import kotlin.math.pow
@@ -91,14 +90,12 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
         val recentValue = lastAt?.let { exp(-Duration.between(it, now).toHours().coerceAtLeast(0) / (24.0 * 30.0)) } ?: 0.0
         val activeDays = recent.map { it.occurredAt.atZone(ZoneId.of("Asia/Shanghai")).toLocalDate() }.distinct().size / 30.0
         val count = clamp(ordered.size / 100.0)
-        val trendRaw = previousComposite?.let { clamp(compositeSeed(ordered) - it, -1.0, 1.0) } ?: 0.0
-        val trend = clamp(trendRaw + 0.5)
         val volumeTrend = trendRatio(recent.size, ordered.count { it.occurredAt.isBefore(recentCutoff) && !it.occurredAt.isBefore(recentCutoff.minusSeconds(30L * 86_400L)) })
         val latencyTrend = latencyTrend(ordered, recentCutoff)
         val neediness = needinessPenalty(recentPeer.size, recentSelf.size)
         val sales = salesSignals(ordered)
         val signal = clamp(sales.keywordHits / 5.0)
-        val dimensions = listOf(
+        val baseDimensions = listOf(
             metric("fback", "回复字数比", "客户相对我方的表达投入度", fbackRaw, fback, ordered.size),
             metric("rlatency", "回复速度比", "双向消息响应速度平衡", latency.raw, latency.normalized, latency.sample),
             metric("fback_quality", "回复质量深度", "正向互动与追问质量", quality, quality, peer.size),
@@ -109,13 +106,22 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
             metric("active_days", "30 天活跃天数", "窗口期有效互动天数", activeDays, clamp(activeDays), recent.size),
             metric("msg_count", "有效消息总量", "累计沉淀消息密度", ordered.size.toDouble(), count, ordered.size),
             metric("moments", "朋友圈互动", "好友与我在朋友圈的点赞、评论往来", momentScore, clamp(momentScore), 0),
-            metric("trend", "周综合变化趋势", "相对前周期的分数变化", trendRaw, trend, 2),
             metric("msg_volume_trend", "消息量变化趋势", "近期消息量环比变化", volumeTrend.raw, volumeTrend.normalized, recent.size),
             metric("latency_trend", "响应速度趋势", "近期回复响应提速变化", latencyTrend.raw, latencyTrend.normalized, ordered.size),
             metric("neediness_penalty", "防过度追问惩罚", "我方消息占比过高时的降权系数", neediness, neediness, recent.size),
             metric("signal_flags_score", "购买/询价信号分", "报价、预算、决策人、试用关键信号", sales.keywordHits.toDouble(), signal, ordered.size),
         )
-        val base = weightedBase(dimensions)
+        val base = weightedBase(baseDimensions)
+        val trendRaw = previousComposite?.let { clamp(base - it, -1.0, 1.0) } ?: 0.0
+        val trend = clamp(trendRaw + 0.5)
+        val dimensions = baseDimensions + metric(
+            "trend",
+            "周综合变化趋势",
+            "相对前周期的分数变化",
+            trendRaw,
+            trend,
+            if (previousComposite == null) 0 else 2,
+        )
         val composite = clamp(base * neediness + trendRaw * 0.2)
         val signalLevel = when {
             composite >= 0.70 -> "强意向"
@@ -280,7 +286,6 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
         return weighted.map { it.normalized }.average().coerceIn(0.0, 1.0)
     }
 
-    private fun compositeSeed(messages: List<StoredMessage>): Double = clamp(messages.size / 100.0)
     private fun ratio(a: Int, b: Int): Double = if (b == 0) 0.0 else a.toDouble() / b
     private fun normRatio(value: Double): Double = if (value < 0) 0.0 else value / (1.0 + value)
     private fun trendRatio(current: Int, previous: Int): NumericMetric {

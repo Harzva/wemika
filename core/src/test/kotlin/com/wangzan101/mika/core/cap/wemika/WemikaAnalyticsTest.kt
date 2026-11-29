@@ -45,6 +45,24 @@ class WemikaAnalyticsTest {
         assertEquals(CrmStage.PAUSED, result.inferredStage)
     }
 
+    @Test
+    fun trendUsesBaseScoreDeltaWhenPreviousScoreIsProvided() {
+        val contact = WemikaContact(
+            personId = "person_1",
+            displayName = "张总",
+            createdAt = now,
+            updatedAt = now,
+        )
+        val messages = listOf(
+            message("m1", MessageDirection.PEER, "想了解一下方案详情", now.minusSeconds(3600)),
+            message("m2", MessageDirection.SELF, "可以，我整理资料给您", now.minusSeconds(3300)),
+        )
+        val result = WemikaAnalytics(WemikaClock { now }).analyze(contact, messages, previousComposite = 0.0)
+        val trend = result.dimensions15.single { it.key == "trend" }
+        assertEquals(result.baseScore, trend.raw, 0.0001)
+        assertEquals(2, trend.sampleSize)
+    }
+
     private fun message(id: String, direction: MessageDirection, text: String, at: Instant) = StoredMessage(
         messageId = id,
         conversationId = "wx-1",
