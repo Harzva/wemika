@@ -104,6 +104,8 @@ private data class Detail(
 
 private data class LikeMenu(val label: Line, val liked: Boolean)
 
+private class MomentsPageChanging : IllegalStateException("微信页面仍在切换，请回到目标朋友圈后重试")
+
 private fun wechatWindows(app: MikaApp, service: ScreenAccessibility): List<AccessibilityWindowInfo>? {
     check(ScreenAccessibility.instance.value === service) { "WeMika 无障碍服务已断开" }
     check(!FeatureFlags.get(app).quitRequested() && !MikaPause.get(app).paused()) { "WeMika 已暂停" }
@@ -111,15 +113,30 @@ private fun wechatWindows(app: MikaApp, service: ScreenAccessibility): List<Acce
         !app.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "请保持手机亮屏并解锁" }
     check(app.appAccess.current().denial(WECHAT_NOTIFICATION_PACKAGE) == null) { "微信访问已关闭" }
     val windows = service.windowsOn(MAIN).filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-        .sortedByDescending { it.layer }
-    if (windows.firstOrNull()?.root?.packageName?.toString() != WECHAT_NOTIFICATION_PACKAGE ||
+        .sortedByDescending { it.layer }.mapNotNull { window ->
+            window.root?.packageName?.toString()?.let { window to it }
+        }
+    if (windows.firstOrNull()?.second != WECHAT_NOTIFICATION_PACKAGE ||
         service.rootInActiveWindow?.packageName?.toString() != WECHAT_NOTIFICATION_PACKAGE) return null
-    return windows.filter { it.root?.packageName?.toString() == WECHAT_NOTIFICATION_PACKAGE }
+    return windows.filter { it.second == WECHAT_NOTIFICATION_PACKAGE }.map { it.first }
         .sortedByDescending { window -> Rect().let { window.getBoundsInScreen(it); it.width().toLong() * it.height() } }
+        .takeIf { it.isNotEmpty() }
 }
 
 private suspend fun readMoments(app: MikaApp, service: ScreenAccessibility): Frame {
-    val windows = checkNotNull(wechatWindows(app, service)) { "微信朋友圈已离开前台" }
+    repeat(4) { attempt ->
+        try {
+            return readMomentFrame(app, service)
+        } catch (e: MomentsPageChanging) {
+            if (attempt == 3) throw e
+            delay(400)
+        }
+    }
+    throw MomentsPageChanging()
+}
+
+private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility): Frame {
+    val windows = wechatWindows(app, service) ?: throw MomentsPageChanging()
     val windowId = windows.first().id
     val generation = ScreenAccessibility.windowGeneration()
     val shot = service.takeMainScreenshot() as? ScreenAccessibility.MainShot.Ok ?: error("无法读取微信屏幕")
@@ -133,8 +150,8 @@ private suspend fun readMoments(app: MikaApp, service: ScreenAccessibility): Fra
             ((rgb shr 16) and 255) + ((rgb shr 8) and 255) + (rgb and 255) >= 36
         } }
         check(visibleSamples >= 8) { "微信当前页面不可截图" }
-        check(wechatWindows(app, service)?.firstOrNull()?.id == windowId &&
-            ScreenAccessibility.windowGeneration() == generation) { "微信页面已变化，请重试" }
+        if (wechatWindows(app, service)?.firstOrNull()?.id != windowId ||
+            ScreenAccessibility.windowGeneration() != generation) throw MomentsPageChanging()
         dots = visibleMenuDots(bitmap)
         try {
             withTimeoutOrNull(4_500) { PhoneOcr.read(bitmap.copy(Bitmap.Config.ARGB_8888, false)) }.orEmpty()
@@ -146,8 +163,8 @@ private suspend fun readMoments(app: MikaApp, service: ScreenAccessibility): Fra
     } finally {
         bitmap.recycle()
     }
-    val current = checkNotNull(wechatWindows(app, service)) { "微信朋友圈已离开前台" }
-    check(current.first().id == windowId && ScreenAccessibility.windowGeneration() == generation) { "微信页面已变化，请重试" }
+    val current = wechatWindows(app, service) ?: throw MomentsPageChanging()
+    if (current.firstOrNull()?.id != windowId || ScreenAccessibility.windowGeneration() != generation) throw MomentsPageChanging()
     val entries = ScreenReader.read(current, width, height).entries
     val text = entries.filterNot { it.element.secret }.mapNotNull { line(it.element.name, it.element.bounds) }
     val ocr = recognized.mapNotNull { line(it.text, it.bounds) }
