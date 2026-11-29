@@ -834,7 +834,7 @@ private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
     val caption = sameDetailCaption(frame.detailCaptionPixels, detail.captionPixels) ||
         frame.lines.any { it.y < detail.dateLine.y - 12 && sameTitle(it.text, detail.post.title) }
     val popup = frame.menuBands.firstOrNull { abs((it.first + it.last) / 2 - detail.dateLine.y) <= 35 }
-    val visualState = frame.menuHearts[popup]
+    val visualState = popup?.let { frame.menuHearts[it] }
     val row = frame.lines.filter { abs(it.y - detail.dateLine.y) <= 34 && (popup == null || it.y in popup) }
     Log.i(TAG, "stage=action_menu author=$author composer=$composer anchor=$detailAnchor caption=$caption " +
         "popup=${popup != null} likeLabels=${row.count { menuControlText(it.text) in (likeLabels + likedLabels) }} " +
