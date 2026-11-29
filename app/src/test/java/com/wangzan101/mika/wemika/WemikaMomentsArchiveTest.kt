@@ -138,4 +138,58 @@ class WemikaMomentsArchiveTest {
             assertEquals(2, archive.save(contact, listOf(listPost, nonmatch)).confirmedCount)
         }
     }
+
+    @Test
+    fun legacyClippedLinkWithOneOcrSubstitutionUsesTheLongestTitleAndMaximumRows() {
+        val directory = tmp.newFolder()
+        val file = File(directory, "wemika/moments.json")
+        check(file.parentFile?.mkdirs() == true)
+        val longer = WemikaMomentPost(date, "2026城市轨道交通技术交流会工作简报…", "link", complete = false)
+        val shorter = longer.copy(title = "2026城市軌道交通技术交流..")
+        file.writeText("""{"contacts":{"$contact":[
+            {"date":"$date","title":"${longer.title}","kind":"link","liked":null,"occurrences":2},
+            {"date":"$date","title":"${shorter.title}","kind":"link","liked":null,"complete":true}
+        ]}}""".trimIndent())
+        val archive = WemikaMomentsArchive(directory, clock)
+        val restored = requireNotNull(archive.review(contact))
+        assertEquals(2, restored.count7d)
+        assertEquals(listOf(longer, longer), restored.posts)
+        val repeated = archive.save(contact, listOf(shorter))
+        assertEquals(restored, repeated)
+    }
+
+    @Test
+    fun clippedTitlesPreserveSeparateVisibleRowsAndDistinctPostingMinutes() {
+        val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+        val longer = WemikaMomentPost(date, "2026城市轨道交通技术交流会工作简报…", "link", complete = false)
+        val shorter = longer.copy(title = "2026城市軌道交通技术交流..")
+        assertEquals(2, archive.save(contact, listOf(longer, shorter)).count7d)
+        assertEquals(2, archive.save(contact, listOf(shorter)).count7d)
+        val timed = archive.save("另一个测试联系人", listOf(
+            longer.copy(publishedTime = "09:00"), shorter.copy(publishedTime = "10:00"),
+        ))
+        assertEquals(2, timed.confirmedCount)
+        assertEquals(listOf("10:00", "09:00"), timed.posts.map { it.publishedTime })
+    }
+
+    @Test
+    fun clippedHeadsNeedUniqueNeighborsAndSubstantialMatchingEvidence() {
+        val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+        val longer = WemikaMomentPost(date, "2026城市轨道交通技术交流会工作简报…", "link", complete = false)
+        val candidates = listOf(longer, longer.copy(title = "2026城市軌道交通技术交流.."),
+            longer.copy(title = "2026城市轨道交通技術交流…"))
+        candidates.forEach { archive.save(contact, listOf(it)) }
+        val uncertain = requireNotNull(archive.review(contact))
+        assertEquals(3, uncertain.posts.size)
+        assertEquals(1, uncertain.count7d)
+        assertEquals(mapOf("2026-11" to 1), uncertain.countsByMonth)
+
+        val differentHead = longer.copy(title = "2026城市軌道交通技術交流…")
+        archive.save("两处不同", listOf(longer))
+        assertEquals(2, archive.save("两处不同", listOf(differentHead)).count7d)
+
+        val shortHead = longer.copy(title = "2026城市軌道交通…")
+        archive.save("证据过短", listOf(longer))
+        assertEquals(2, archive.save("证据过短", listOf(shortHead)).count7d)
+    }
 }

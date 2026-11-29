@@ -39,16 +39,22 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
                 if (date == null) null else minute(post.publishedTime), post.complete,
                 mediaSource = post.mediaSource?.let(::canonicalText)?.takeIf(String::isNotEmpty))
         }.groupBy(ArchivedPost::identity)
+        val clippedRows = current.values.map { it.last() }.filter { it.clippedScope() != null }
+            .groupBy(ArchivedPost::clippedScope)
         for ((identity, observations) in current) {
             val latest = observations.last()
             val existing = merged[identity]
             // The capture has proved that these rows occupy distinct positions within this pass.
             // Across passes, only the maximum observed count is safe without exact posting times.
             val count = if (latest.publishedTime == null) maxOf(existing?.occurrences ?: 0, observations.size) else 1
+            val seenSeparately = clippedRows[latest.clippedScope()].orEmpty()
+                .filter { it.caption() != latest.caption() && latest.hasSimilarClippedHead(it) }
+                .map { it.caption().text }
             merged[identity] = latest.copy(
                 liked = observations.asReversed().firstNotNullOfOrNull { it.liked } ?: existing?.liked,
                 occurrences = count,
                 mediaSource = observations.asReversed().firstNotNullOfOrNull { it.mediaSource } ?: existing?.mediaSource,
+                separateClippedTitles = existing?.separateClippedTitles.orEmpty() + seenSeparately,
             )
         }
         val saved = merged.values.toList()
@@ -89,9 +95,11 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
                 else -> ambiguous += post
             }
         }
-        val confirmed = reconciled.values.flatMap(::reconcileTimes)
+        val (clipped, other) = reconciled.values.partition { it.singleOrNull()?.clippedScope() != null }
+        val clippedSummary = reconcileClippedHeads(clipped.map { it.single() })
+        val confirmed = other.flatMap(::reconcileTimes) + clippedSummary.counted
         // An ambiguous observation stays visible without implying another distinct post.
-        val visible = confirmed + ambiguous.groupBy { it.caption() }.values.flatMap(::reconcileTimes)
+        val visible = confirmed + clippedSummary.uncertain + ambiguous.groupBy { it.caption() }.values.flatMap(::reconcileTimes)
         val dates = confirmed.mapNotNull { confirmedDate(it.date, today) }
         val weekStart = today.minusDays(6)
         val monthStart = today.minusDays(29)
@@ -105,6 +113,50 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
             confirmedCount = confirmed.size,
             countsByMonth = dates.groupingBy { YearMonth.from(it).toString() }.eachCount(),
         )
+    }
+
+    private fun reconcileClippedHeads(posts: List<ArchivedPost>): ClippedSummary {
+        val counted = mutableListOf<ArchivedPost>()
+        val uncertain = mutableListOf<ArchivedPost>()
+        for (bucket in posts.groupBy(ArchivedPost::clippedScope).values) {
+            val matches = bucket.associateWith { post -> bucket.filter { other ->
+                other != post && other.caption().text !in post.separateClippedTitles &&
+                    post.caption().text !in other.separateClippedTitles && post.hasSimilarClippedHead(other)
+            } }
+            val pending = bucket.toMutableSet()
+            while (pending.isNotEmpty()) {
+                val first = pending.first()
+                val linked = mutableListOf(first)
+                pending.remove(first)
+                var next = 0
+                while (next < linked.size) {
+                    linked += matches.getValue(linked[next++]).filter(pending::remove)
+                }
+
+                if (linked.size <= 2) {
+                    val fullest = linked.maxBy { it.clippedHead().size }
+                    counted += reconcileTimes(listOf(fullest.copy(
+                        occurrences = linked.maxOf { it.occurrences },
+                        liked = linked.mapNotNull { it.liked }.distinct().singleOrNull(),
+                        mediaSource = fullest.mediaSource ?: linked.firstNotNullOfOrNull { it.mediaSource },
+                    )))
+                } else {
+                    // No unique pair in this cluster. Keep every caption visible and count only the known minimum.
+                    val strongest = linked.maxBy { it.occurrences }
+                    counted += reconcileTimes(listOf(strongest))
+                    uncertain += (linked - strongest).flatMap { reconcileTimes(listOf(it)) }
+                }
+            }
+        }
+        return ClippedSummary(counted, uncertain)
+    }
+
+    private fun ArchivedPost.hasSimilarClippedHead(other: ArchivedPost): Boolean {
+        if (mediaSource != null && other.mediaSource != null && mediaSource != other.mediaSource) return false
+        val head = clippedHead()
+        val otherHead = other.clippedHead()
+        val shorter = minOf(head.size, otherHead.size)
+        return shorter >= CLIPPED_PREFIX_LENGTH && (0 until shorter).count { head[it] != otherHead[it] } <= 1
     }
 
     /** Day-only observations can overlap timed posts. Retain the proven minimum count. */
@@ -162,6 +214,8 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
     private data class Caption(val date: String?, val kind: String, val text: String)
     private data class Identity(val caption: Caption, val publishedTime: String?, val fullTitle: Boolean)
     private data class MediaContext(val date: String, val kind: String, val source: String)
+    private data class ClippedScope(val date: String, val kind: String, val time: String?)
+    private data class ClippedSummary(val counted: List<ArchivedPost>, val uncertain: List<ArchivedPost>)
 
     @Serializable
     private data class Archive(val contacts: Map<String, List<ArchivedPost>> = emptyMap())
@@ -176,19 +230,26 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
         val complete: Boolean? = null,
         val occurrences: Int = 1,
         val mediaSource: String? = null,
+        val separateClippedTitles: Set<String> = emptySet(),
     ) {
-        val hasFullTitle: Boolean get() = complete ?: caption().text.let { !it.endsWith("...") && !it.endsWith('⋯') }
+        val hasFullTitle: Boolean get() = complete != false && !trailingEllipsis.containsMatchIn(caption().text)
 
         fun caption() = Caption(date, kind, canonicalText(title))
 
         fun identity() = Identity(caption(), publishedTime, hasFullTitle)
 
         fun mediaContext(): MediaContext? = if (date == null || mediaSource.isNullOrBlank()) null else MediaContext(date, kind, mediaSource)
+
+        fun clippedScope(): ClippedScope? = if (date == null || hasFullTitle) null else ClippedScope(date, kind, publishedTime)
+
+        fun clippedHead(): IntArray = caption().text.replace(trailingEllipsis, "").trimEnd().codePoints().toArray()
     }
 
     private companion object {
         const val MEDIA_PREFIX_LENGTH = 6
+        const val CLIPPED_PREFIX_LENGTH = 12
         val whitespace = Regex("\\s+")
+        val trailingEllipsis = Regex("(?:\\.{2,}|[…⋯‥])+$")
 
         fun canonicalText(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFKC).trim().replace(whitespace, " ")
     }
