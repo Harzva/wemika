@@ -2,6 +2,8 @@ package com.wangzan101.mika.core.cap.wemika
 
 import com.wangzan101.mika.core.assembly.toolDispatcher
 import com.wangzan101.mika.core.model.Part
+import com.wangzan101.mika.core.run.RunId
+import com.wangzan101.mika.core.run.RunSpec
 import com.wangzan101.mika.core.tool.FakeScreen
 import com.wangzan101.mika.core.tool.execute
 import java.io.File
@@ -84,6 +86,17 @@ class JsonWemikaStoreTest {
             assertEquals(JsonPrimitive(1), supplied["sampleSize"])
             assertEquals(JsonPrimitive(1), metric(analyze(0.0), "moments")["sampleSize"])
             assertEquals(JsonPrimitive(false), analyze(1.1)["ok"])
+
+            val monitor = toolDispatcher(
+                FakeScreen(),
+                wemikaDomain = domain,
+                runSpec = RunSpec(RunId("monitor-test"), "Preview an inbound message", WEMIKA_MONITOR_CONVERSATION),
+            )
+            val send = monitor.execute(Part.ToolCall(
+                "monitor-send", "wemika_wechat",
+                """{"action":"send_current","target":"张总","confirmSend":true}""",
+            )).content
+            assertEquals(JsonPrimitive("monitor_preview_only"), send["error"])
         } finally {
             dir.deleteRecursively()
         }

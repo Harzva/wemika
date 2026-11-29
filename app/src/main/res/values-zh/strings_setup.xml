@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="welcome_title">你好,我是 Mika</string>
+    <string name="welcome_title">你好，我是 WeMika</string>
     <string name="welcome_lead">你手机上的私人助理。\n说要做什么,我在后台替你办完。</string>
     <string name="welcome_note">开始前需要配一个模型、打开手机操作,约 3 分钟</string>
     <string name="welcome_start">开始设置</string>

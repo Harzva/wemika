@@ -82,7 +82,12 @@ private class WemikaWechatTool : AgentTool {
         val domain = ctx[WemikaCapability.KEY]
             ?: return ToolExecution(failed("wemika_unavailable"))
         return try {
-            when (a.str("action")!!) {
+            val action = a.str("action")!!
+            val automaticMonitor = ctx.config.runSpec?.threadId == WEMIKA_MONITOR_CONVERSATION
+            if (automaticMonitor && action != "monitor_preview") {
+                return ToolExecution(failed("monitor_preview_only"))
+            }
+            when (action) {
                 "crm_overview" -> overview(domain)
                 "crm_enroll" -> {
                     val target = a.str("target", max = 200) ?: throw IllegalArgumentException("target required")
@@ -146,6 +151,9 @@ private class WemikaWechatTool : AgentTool {
                 }
                 "monitor_preview" -> {
                     val target = a.str("target", max = 200) ?: throw IllegalArgumentException("target required")
+                    if (automaticMonitor && domain.resolvePerson(target) == null) {
+                        return ToolExecution(failed("monitor_contact_not_enrolled"))
+                    }
                     val incoming = a.str("incomingText", max = 4_000) ?: throw IllegalArgumentException("incomingText required")
                     val message = IncomingMessage(
                         target = target,

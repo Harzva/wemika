@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wemika_polling_title">微信后台监控</string>
+    <string name="wemika_polling_description">检查已录入 CRM 的微信联系人有没有新消息，并生成回复草稿。</string>
+    <string name="wemika_polling_notice_description">通过微信通知在本机 CRM 中生成回复草稿。请在本页开启主动能力、授予通知使用权，并选中微信。</string>
+    <string name="wemika_polling_notice_status">正在检查微信通知中的 CRM 新消息。</string>
+    <string name="wemika_polling_stopped">已停止</string>
+    <string name="wemika_polling_starting">启动中…</string>
+    <string name="wemika_polling_running">运行中</string>
+    <string name="wemika_polling_paused">WeMika 暂停期间停止检查</string>
+    <string name="wemika_polling_failed">启动失败，请重试。</string>
+    <string name="wemika_crm_title">微信 CRM</string>
+    <string name="wemika_crm_contact_name">微信显示名称</string>
+    <string name="wemika_crm_analyze">查看分析</string>
+    <string name="wemika_crm_loading">正在读取本机 CRM…</string>
+    <string name="wemika_crm_error">无法读取本机 CRM，请重试。</string>
+    <string name="wemika_crm_missing">未找到联系人，请检查名称或添加。</string>
+    <string name="wemika_crm_summary">%1$d 条消息 · %2$d 个维度</string>
+    <string name="wemika_crm_draft">回复草稿 · %1$s</string>
+    <string name="wemika_crm_no_sample">暂无数据</string>
+    <string name="wemika_crm_dimension">%1$s · %2$s</string>
+</resources>

@@ -42,6 +42,7 @@ import com.wangzan101.mika.core.proactive.TriageTarget
 import com.wangzan101.mika.core.proactive.TriageVerdict
 import com.wangzan101.mika.core.model.usage.ProactiveBudget
 import com.wangzan101.mika.core.device.shell.BuiltinShellStatus
+import com.wangzan101.mika.settings.MikaPause
 import com.wangzan101.mika.settings.ui.TokenBudgetDialog
 import com.wangzan101.mika.settings.ui.tokenBudgetNumber
 import com.wangzan101.mika.ui.components.EmptyNote
@@ -61,9 +62,52 @@ import com.wangzan101.mika.core.proactive.NoticeInbox
 import com.wangzan101.mika.ui.components.SearchField
 import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
+import com.wangzan101.mika.wemika.WemikaPollingService
+import com.wangzan101.mika.wemika.WemikaCrmDialog
+import com.wangzan101.mika.wemika.WemikaRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable
+private fun WemikaPollingCard() {
+    val context = LocalContext.current
+    var crmOpen by rememberSaveable { mutableStateOf(false) }
+    val status by WemikaPollingService.status.collectAsState()
+    val paused by remember(context) { MikaPause.get(context).state }.collectAsState()
+    val running = status == WemikaPollingService.Status.Running
+    val starting = status == WemikaPollingService.Status.Starting
+    val canToggle = !starting && (running || !paused)
+    val toggle: (Boolean) -> Unit = { on ->
+        if (on) WemikaPollingService.start(context) else WemikaPollingService.stop(context)
+    }
+    val label = when {
+        paused -> R.string.wemika_polling_paused
+        starting -> R.string.wemika_polling_starting
+        running -> R.string.wemika_polling_running
+        status == WemikaPollingService.Status.Failed -> R.string.wemika_polling_failed
+        else -> R.string.wemika_polling_stopped
+    }
+    GroupCard {
+        ListRow(
+            null,
+            stringResource(R.string.wemika_polling_title),
+            subtitle = stringResource(label),
+            note = stringResource(
+                if (WemikaRuntime.supportsNativeScreen) R.string.wemika_polling_description
+                else R.string.wemika_polling_notice_description,
+            ),
+            first = true,
+            onClick = if (canToggle) ({ toggle(!running) }) else null,
+        ) {
+            MikaSwitch(running || starting, toggle, Modifier.testTag("wemika-polling-switch"), enabled = canToggle)
+        }
+        ListRow(null, stringResource(R.string.wemika_crm_title), onClick = { crmOpen = true }) {
+            RowChevron()
+        }
+    }
+    if (crmOpen) WemikaCrmDialog(onClose = { crmOpen = false })
+}
 
 /**
  * 设置 › 主动能力。只放要用户做决定的:
@@ -211,6 +255,7 @@ fun ProactiveScreen(onBack: () -> Unit) {
                 else -> ListRow(null, stringResource(R.string.proactive_status_working, inbox.received))
             }
         }
+        WemikaPollingCard()
         // 值得提醒的入口(胶囊显示不了时从这里进)和两个反馈数
         if (enabled) NoticeHintEntry(runtime.hints.collectAsState().value)
 

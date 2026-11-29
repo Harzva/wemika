@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wemika_polling_title">WeChat background monitoring</string>
+    <string name="wemika_polling_description">Checks enrolled CRM contacts for new messages and prepares reply drafts.</string>
+    <string name="wemika_polling_notice_description">Uses WeChat notifications to prepare drafts in the local CRM. Turn on Proactive, grant notification access, and select WeChat below.</string>
+    <string name="wemika_polling_notice_status">Checking WeChat notifications for new CRM messages.</string>
+    <string name="wemika_polling_stopped">Stopped</string>
+    <string name="wemika_polling_starting">Starting…</string>
+    <string name="wemika_polling_running">Running</string>
+    <string name="wemika_polling_paused">Paused while WeMika is paused</string>
+    <string name="wemika_polling_failed">Couldn’t start. Try again.</string>
+    <string name="wemika_crm_title">WeChat CRM</string>
+    <string name="wemika_crm_contact_name">WeChat display name</string>
+    <string name="wemika_crm_analyze">Analyze</string>
+    <string name="wemika_crm_loading">Loading local CRM…</string>
+    <string name="wemika_crm_error">Could not load the local CRM. Try again.</string>
+    <string name="wemika_crm_missing">Contact not found. Check the name or add it.</string>
+    <string name="wemika_crm_summary">%1$d messages · %2$d dimensions</string>
+    <string name="wemika_crm_draft">Reply draft · %1$s</string>
+    <string name="wemika_crm_no_sample">No data</string>
+    <string name="wemika_crm_dimension">%1$s · %2$s</string>
+</resources>
