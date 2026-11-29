@@ -2,8 +2,10 @@
 <resources>
     <string name="wemika_polling_title">WeChat background monitoring</string>
     <string name="wemika_polling_description">Checks enrolled CRM contacts for new messages and prepares reply drafts.</string>
-    <string name="wemika_polling_notice_description">Uses WeChat notifications to prepare drafts in the local CRM. Turn on Proactive, grant notification access, and select WeChat below.</string>
+    <string name="wemika_polling_notice_description">Uses WeChat notifications to prepare reply drafts in the local CRM. Only enrolled contacts are processed.</string>
     <string name="wemika_polling_notice_status">Checking WeChat notifications for new CRM messages.</string>
+    <string name="wemika_polling_listener_label">WeMika WeChat monitoring</string>
+    <string name="wemika_polling_notice_grant">Grant system notification access</string>
     <string name="wemika_polling_stopped">Stopped</string>
     <string name="wemika_polling_starting">Starting…</string>
     <string name="wemika_polling_running">Running</string>

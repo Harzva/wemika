@@ -257,7 +257,19 @@
                 android:value="ongoing" />
         </service>
 
-        <!-- WeMika: user-started foreground loop that polls enrolled WeChat contacts through TaskService. -->
+        <!-- The local CRM's WeChat notification path has its own voluntary system grant. -->
+        <service
+            android:name=".wemika.WemikaNoticeListener"
+            android:enabled="false"
+            android:exported="false"
+            android:label="@string/wemika_polling_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- WeMika: user-started foreground loop for enrolled WeChat contacts. -->
         <service
             android:name=".wemika.WemikaPollingService"
             android:exported="false"

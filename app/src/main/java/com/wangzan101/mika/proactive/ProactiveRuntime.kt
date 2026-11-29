@@ -1,7 +1,6 @@
 package com.wangzan101.mika.proactive
 
 import android.app.KeyguardManager
-import android.app.Notification
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -16,7 +15,6 @@ import android.service.notification.StatusBarNotification
 import android.text.format.DateUtils
 import android.util.Log
 import com.wangzan101.mika.R
-import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.core.proactive.CatchUp
 import com.wangzan101.mika.core.proactive.GrantResult
 import com.wangzan101.mika.core.proactive.ListenerGrant
@@ -40,11 +38,6 @@ import com.wangzan101.mika.i18n.tr
 import com.wangzan101.mika.settings.FeatureFlags
 import com.wangzan101.mika.settings.KeystoreKeyCipher
 import com.wangzan101.mika.settings.ui.classifierLanguage
-import com.wangzan101.mika.wemika.MonitorOutcome
-import com.wangzan101.mika.wemika.MonitorSource
-import com.wangzan101.mika.wemika.WECHAT_NOTIFICATION_PACKAGE
-import com.wangzan101.mika.wemika.WemikaMonitorDiagnostics
-import com.wangzan101.mika.wemika.WemikaPollingService
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +55,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 /**
  * 主动能力(入口在设置首页,默认关着):读用户选定的 App 的通知,筛选、去重后放进内存里的收件箱。
@@ -96,8 +88,7 @@ class ProactiveRuntime(
     private val keyguard = app.getSystemService(KeyguardManager::class.java)
     private val component = ComponentName(app, NoticeListenerService::class.java)
 
-    private val worker = Dispatchers.Default.limitedParallelism(1)
-    private val scope = CoroutineScope(SupervisorJob() + worker)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
     private val lock = ProactiveLockWatch({ ProactiveLockWatch.Reading(power.isInteractive, keyguard.isKeyguardLocked) }, scope)
 
     val inbox = NoticeInbox()
@@ -443,35 +434,6 @@ class ProactiveRuntime(
         ingest(sbn)
     }
 
-    /** On older Android, poll only the system's already-authorized WeChat notifications. */
-    internal suspend fun pollWeMikaNotifications() = withContext(worker) {
-        if (watching == null || service == null) {
-            WemikaMonitorDiagnostics.report(MonitorSource.Poll, MonitorOutcome.ListenerUnavailable)
-            return@withContext
-        }
-        if (readLocked()) return@withContext
-        val active = service?.activeOrNull()
-        if (active == null) {
-            WemikaMonitorDiagnostics.report(MonitorSource.Poll, MonitorOutcome.ListenerUnavailable)
-            return@withContext
-        }
-        val wechat = (app as? MikaApp)?.wemika ?: return@withContext
-        val notices = active.asSequence()
-            .filter { sbn ->
-                sbn.packageName == WECHAT_NOTIFICATION_PACKAGE &&
-                    sbn.notification.visibility != Notification.VISIBILITY_SECRET &&
-                    sbn.postTime > prefs.enabledAtMs && WemikaPollingService.acceptsNotice(sbn.postTime)
-            }
-            .sortedByDescending { it.postTime }
-            .take(30)
-            .mapNotNull(::gatedRecord)
-            .map { NoticeShapes.apply(NoticeFilter.sanitize(it)) }
-            .filter { BlockedApps.admits(it, allowed.current(), access()) }
-            .toList()
-        if (notices.isEmpty()) WemikaMonitorDiagnostics.report(MonitorSource.Poll, MonitorOutcome.NoNotice)
-        notices.asReversed().forEach { wechat.onWeChatNotification(app, it, MonitorSource.Poll) }
-    }
-
     internal fun onSeen(key: String, reason: Int) = scope.launch {
         hintBoard.dismissed(key)
         inbox.remove(key)
@@ -600,7 +562,7 @@ class ProactiveRuntime(
             if (dropped > 0) Log.i(TAG, "catch-up dropped $dropped records no longer in the shade")
             val records = active.mapNotNull { sbn -> gatedRecord(sbn) }
             // 锁屏时间往前留几秒:解绑前已排队、被系统丢掉的回调也补得上,重复的由去重挡掉
-            CatchUp.select(records, prefs.enabledAtMs, policy.lockedAtMs - CATCH_UP_SLACK_MS).forEach { admit(it) }
+            CatchUp.select(records, prefs.enabledAtMs, policy.lockedAtMs - CATCH_UP_SLACK_MS).forEach(::admit)
         } finally {
             // 欠的是「把通知栏读一遍」:读出来了就算还上。哪一条收的时候出了错不让它一直欠着(每来一条通知都重试、每次都卡在同一条上)
             policy.caughtUp()
@@ -612,9 +574,7 @@ class ProactiveRuntime(
         try {
             val r = gatedRecord(sbn) ?: return
             // 实时到的通知也守住「打开之前的不收」(系统偶尔把旧通知重发一遍)
-            if (r.postedAtMs > prefs.enabledAtMs) {
-                admit(r, forwardToWeMika = sbn.notification.visibility != Notification.VISIBILITY_SECRET)
-            }
+            if (r.postedAtMs > prefs.enabledAtMs) admit(r)
         } finally {
             // 上一次补收没读成还欠着:趁现在有通知来、监听连着,再试一次(先收刚到的这一条;重复的由去重挡掉)
             if (policy.catchUpOwed) run(policy.retry(locked = false, connected = connected.value))
@@ -628,7 +588,7 @@ class ProactiveRuntime(
         return NoticeMapper.read(sbn)?.copy(importance = service?.importanceOf(sbn.key))?.toRecord()
     }
 
-    private fun admit(raw: NoticeRecord, forwardToWeMika: Boolean = false) {
+    private fun admit(raw: NoticeRecord) {
         inbox.noteReceived()
         // 清洗之后按 App 的写法把会话、说话的人、那句话拆开(QQ、微信;见 [NoticeShapes]),后面都用拆好的
         val r = NoticeShapes.apply(NoticeFilter.sanitize(raw))
@@ -649,10 +609,6 @@ class ProactiveRuntime(
         val admitted = dedup.admit(r) ?: return
         prefs.dedup = dedup.encode()
         inbox.add(r)
-        if (forwardToWeMika && r.packageName == WECHAT_NOTIFICATION_PACKAGE &&
-            WemikaPollingService.acceptsNotice(r.postedAtMs)) {
-            (app as? MikaApp)?.wemika?.onWeChatNotification(app, r, MonitorSource.Notification)
-        }
         // 归纳拿这回才见到的那几条消息(会话样式的通知),不只是通知的正文
         learn.capture(r, admitted.newMessages)
     }

@@ -49,11 +49,12 @@ class WemikaPollingService : Service() {
         val app = application as MikaApp
         startedAtMs = System.currentTimeMillis()
         state.value = Status.Running
+        WemikaNoticeListener.reconnect(app)
         loop = scope.launch {
             while (isActive && !FeatureFlags.get(app).quitRequested()) {
                 if (!MikaPause.get(app).paused()) {
                     if (WemikaRuntime.supportsNativeScreen) app.wemika.pollOnce(app)
-                    else app.proactive.pollWeMikaNotifications()
+                    else WemikaNoticeListener.poll(app)
                 }
                 delay(POLL_INTERVAL_MS)
             }

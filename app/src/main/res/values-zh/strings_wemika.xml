@@ -2,8 +2,10 @@
 <resources>
     <string name="wemika_polling_title">微信后台监控</string>
     <string name="wemika_polling_description">检查已录入 CRM 的微信联系人有没有新消息，并生成回复草稿。</string>
-    <string name="wemika_polling_notice_description">通过微信通知在本机 CRM 中生成回复草稿。请在本页开启主动能力、授予通知使用权，并选中微信。</string>
+    <string name="wemika_polling_notice_description">通过微信通知在本机 CRM 中为已录入的联系人生成回复草稿。</string>
     <string name="wemika_polling_notice_status">正在检查微信通知中的 CRM 新消息。</string>
+    <string name="wemika_polling_listener_label">WeMika 微信监控</string>
+    <string name="wemika_polling_notice_grant">授予系统通知使用权</string>
     <string name="wemika_polling_stopped">已停止</string>
     <string name="wemika_polling_starting">启动中…</string>
     <string name="wemika_polling_running">运行中</string>

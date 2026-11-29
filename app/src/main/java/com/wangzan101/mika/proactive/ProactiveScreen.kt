@@ -64,6 +64,7 @@ import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
 import com.wangzan101.mika.wemika.WemikaPollingService
 import com.wangzan101.mika.wemika.WemikaCrmDialog
+import com.wangzan101.mika.wemika.WemikaNoticeListener
 import com.wangzan101.mika.wemika.WemikaRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -73,13 +74,28 @@ import kotlinx.coroutines.withContext
 private fun WemikaPollingCard() {
     val context = LocalContext.current
     var crmOpen by rememberSaveable { mutableStateOf(false) }
+    var authorized by remember(context) { mutableStateOf(WemikaNoticeListener.authorized(context)) }
+    LifecycleResumeEffect(context) {
+        authorized = WemikaNoticeListener.authorized(context)
+        onPauseOrDispose {}
+    }
+    val openNoticeSettings = {
+        if (WemikaNoticeListener.prepare(context)) runCatching {
+            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        Unit
+    }
     val status by WemikaPollingService.status.collectAsState()
     val paused by remember(context) { MikaPause.get(context).state }.collectAsState()
     val running = status == WemikaPollingService.Status.Running
     val starting = status == WemikaPollingService.Status.Starting
     val canToggle = !starting && (running || !paused)
     val toggle: (Boolean) -> Unit = { on ->
-        if (on) WemikaPollingService.start(context) else WemikaPollingService.stop(context)
+        when {
+            !on -> WemikaPollingService.stop(context)
+            !WemikaRuntime.supportsNativeScreen && !authorized -> openNoticeSettings()
+            else -> WemikaPollingService.start(context)
+        }
     }
     val label = when {
         paused -> R.string.wemika_polling_paused
@@ -102,6 +118,11 @@ private fun WemikaPollingCard() {
         ) {
             MikaSwitch(running || starting, toggle, Modifier.testTag("wemika-polling-switch"), enabled = canToggle)
         }
+        if (!authorized) ListRow(
+            null, stringResource(R.string.wemika_polling_listener_label),
+            stringResource(R.string.wemika_polling_notice_grant),
+            onClick = openNoticeSettings,
+        ) { RowChevron() }
         ListRow(null, stringResource(R.string.wemika_crm_title), onClick = { crmOpen = true }) {
             RowChevron()
         }
