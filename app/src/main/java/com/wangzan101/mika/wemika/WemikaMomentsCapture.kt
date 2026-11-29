@@ -58,7 +58,7 @@ private val joinedTimelineDate = Regex("(\\d{2,4})月")
 private val timelineDay = Regex("\\d{1,2}")
 private val timelineMonth = Regex("([1-9]|1[0-2])月")
 private val videoTimelineSource = Regex("(.{1,90})的(?:视频|影片|視頻)")
-private val videoDetailSource = Regex("(?:视频号|視頻號)\\s*[·•・]\\s*(.{1,90})")
+private val videoDetailSource = Regex("(?:视频号|視頻號)\\s*[·•・.]\\s*(.{1,90})")
 private val timelineYear = Regex("(\\d{4})年")
 private val website = Regex("(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(?:/[^\\s]*)?")
 private val endOfTimeline = Regex("(?:朋友|对方|對方)?[仅僅]展示.*(?:朋友圈|動態|动态)[。.]?|(?:没有更多|沒有更多|已显示全部|已顯示全部)(?:朋友圈|内容|內容|动态|動態)[。.]?")
@@ -178,7 +178,8 @@ private suspend fun readInitialView(app: MikaApp, service: ScreenAccessibility, 
             "sidebar=${frame.sidebarLines} anchorOcr=${frame.anchorLines} owner=${owner != null || frame.hasAuthor(target)} " +
             "cover=${owner == TimelineOwner.Cover} header=${frame.hasDetailHeader()} detail=${detail != null} " +
             "dates=${timelineDates(frame).size} rows=${page?.rows?.size ?: 0} " +
-            "segmented=${frame.segmentedDates.size} dots=${frame.dots.isNotEmpty()}")
+            "segmented=${frame.segmentedDates.size} dots=${frame.dots.isNotEmpty()} " +
+            "stamp=${frame.lines.any(::isDetailStamp)} composer=${frame.lines.any(::isDetailComposer)}")
         val observation = InitialView(frame, detail, page?.takeIf { it.rows.isNotEmpty() })
         if (detail != null || observation.timeline != null) return observation
         latest = observation
@@ -245,12 +246,32 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
                 recognizeRegion(bitmap, 235, 28, 810, 535)
             else -> emptyList()
         }
+        val detailFields = if (target != null && (!readingTimeline || detail)) {
+            readDetailFields(bitmap, visible, dots, menuBands)
+        } else emptyList()
         if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
-        return Frame((text + sidebar + anchors + toolbar + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
+        return Frame((text + sidebar + anchors + toolbar + detailFields + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
             controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size,
             anchors.size + toolbar.size, cards, segmented)
     } finally {
         bitmap.recycle()
+    }
+}
+
+private suspend fun readDetailFields(
+    bitmap: Bitmap, lines: List<Line>, dots: List<Pair<Int, Int>>, menuBands: List<IntRange>,
+): List<Line> = buildList {
+    val rows = dots.map { it.second }
+    val dot = rows.takeIf { it.isNotEmpty() && it.max() - it.min() <= 20 }?.average()?.toInt()
+    if (dot != null && lines.none(::isDetailStamp)) {
+        addAll(recognizeRegion(bitmap, 100, dot - 22, 665, dot + 22, scale = 2))
+    }
+    if (lines.none(::isDetailComposer)) {
+        addAll(recognizeRegion(bitmap, 35, 840, 490, 955, scale = 2))
+    }
+    val popup = menuBands.firstOrNull { dot != null && abs((it.first + it.last) / 2 - dot) <= 35 }
+    if (popup != null) {
+        addAll(recognizeRegion(bitmap, 385, popup.first - 3, 875, popup.last + 4, scale = 2))
     }
 }
 
@@ -338,16 +359,20 @@ private fun menuControlText(text: String): String = compact(text).trimStart('口
 private fun detailHeader(line: Line) = compact(line.text) in detailLabels && line.x in 245..755 && line.y in 20..106
 private fun Frame.hasDetailHeader() = lines.any(::detailHeader)
 private fun Frame.hasAuthor(target: String) = lines.any { it.text == target && it.left < 560 && it.y in 90..410 }
+private fun isDetailStamp(line: Line) = line.x <= 670 && detailDate.matches(compact(line.text))
+private val composerLabels = listOf("发表评论", "發表評論", "Comment")
+private fun isDetailComposer(line: Line) = line.y >= 760 && composerLabels.any { compact(line.text).startsWith(it) }
 
 private fun parseDetail(frame: Frame, target: String): Detail? {
-    if (!frame.hasDetailHeader() || !frame.hasAuthor(target)) return null
-    if (frame.lines.none { it.y >= 760 && (it.text.startsWith("发表评论") || it.text.startsWith("發表評論") || it.text.startsWith("Comment")) }) return null
+    if (frame.lines.none(::isDetailComposer)) return null
     val author = frame.lines.filter { it.text == target && it.left < 560 && it.y in 90..410 }.minByOrNull { it.y } ?: return null
     val dated = frame.lines.mapNotNull { line ->
         val values = detailDate.matchEntire(compact(line.text))?.groupValues?.drop(1)?.map(String::toInt)
         if (values == null || line.x > 670 || line.y <= author.y + 20) null else
             runCatching { LocalDateTime.of(values[0], values[1], values[2], values[3], values[4]) }.getOrNull()?.let { line to it }
     }.distinctBy { it.second }.singleOrNull() ?: return null
+    // The date-row action anchor also identifies the detail layout when the toolbar is unreadable.
+    if (!frame.hasDetailHeader() && frame.dots.none { abs(it.second - dated.first.y) <= 18 }) return null
     val parts = frame.lines.filter { it.y > author.y + 13 && it.y < dated.first.y - 8 && it.left >= 90 }
         .sortedBy { it.y }
     val caption = parts.firstOrNull { usableTitle(it.text) }?.text ?: return null
@@ -594,16 +619,38 @@ private fun sameTitle(first: String, second: String): Boolean {
         (b.length >= 8 && !titleComplete(second) && a.startsWith(b))
 }
 
-private fun timelineOverlap(previous: List<TimelineRow>, next: List<TimelineRow>): Int? {
-    val options = (1..minOf(previous.size, next.size)).filter { count ->
-        val pairs = previous.takeLast(count).zip(next.take(count))
-        if (!pairs.all { (old, new) -> old.day == new.day && old.month == new.month &&
-                (sameTitle(old.post.title, new.post.title) || sameCard(old.card, new.card)) &&
-                (old.post.date == null || new.explicitYear == null || old.post.date.take(4).toInt() == new.explicitYear) }) return@filter false
-        val shifts = pairs.map { (old, new) -> old.y - new.y }
-        shifts.all { it in 15..720 && abs(it - shifts.first()) <= 75 }
+private data class TimelineAnchor(val previous: Int, val next: Int, val shift: Int)
+private data class TimelineOverlap(val anchors: List<TimelineAnchor>, val firstNew: Int)
+
+private fun timelineOverlap(previous: List<TimelineRow>, next: List<TimelineRow>): TimelineOverlap? {
+    val candidates = previous.flatMapIndexed { oldIndex, old ->
+        next.mapIndexedNotNull { newIndex, new ->
+            val shift = old.y - new.y
+            if (shift !in 15..720 || old.day != new.day || old.month != new.month ||
+                (old.post.date != null && new.explicitYear != null && old.post.date.take(4).toInt() != new.explicitYear)) null
+            else TimelineAnchor(oldIndex, newIndex, shift)
+        }
     }
-    return options.singleOrNull()
+    val clusters = candidates.map { anchor -> candidates.filter { abs(it.shift - anchor.shift) <= 23 } }
+        .distinct()
+        .filter { cluster -> cluster.map { it.previous }.distinct().size == cluster.size &&
+            cluster.map { it.next }.distinct().size == cluster.size }
+    val bestSize = clusters.maxOfOrNull { it.size } ?: return null
+    val anchors = clusters.singleOrNull { it.size == bestSize } ?: return null
+    if (anchors.size == 1) {
+        val anchor = anchors.single()
+        val old = previous[anchor.previous]
+        val new = next[anchor.next]
+        if (anchor.previous != previous.lastIndex || anchor.next != 0 ||
+            (!sameTitle(old.post.title, new.post.title) && !sameCard(old.card, new.card))) return null
+    } else if (anchors.map { anchor -> previous[anchor.previous].let { it.day to it.month } }.distinct().size < 2) {
+        return null
+    }
+    // A date may be unreadable in one viewport. Only append rows below the translated previous boundary.
+    val previousBottom = previous.last().y - anchors.map { it.shift }.average()
+    val firstNew = next.indexOfFirst { it.y > previousBottom + 23 }.takeIf { it >= 0 } ?: next.size
+    if (anchors.any { it.next >= firstNew }) return null
+    return TimelineOverlap(anchors, firstNew)
 }
 
 private fun sameTimelineViewport(previous: List<TimelineRow>, next: List<TimelineRow>): Boolean =
@@ -682,15 +729,15 @@ private suspend fun readTimeline(
             stopReason = "overlap_unverified"
             break
         }
-        val newestMatch = recent[recent.size - overlap]
-        val previousDate = newestMatch.post.date?.let(LocalDate::parse)
-        val dated = dateRows(next.rows, previousDate, null, today)
-        val newlyObserved = dated.drop(overlap)
+        val previousDate = recent.asReversed().firstNotNullOfOrNull { it.post.date }?.let(LocalDate::parse)
+        val newlyObserved = dateRows(next.rows.drop(overlap.firstNew), previousDate, null, today)
         captured.addAll(newlyObserved)
         pages++
         frame = nextFrame
         page = next
-        recent = recent.takeLast(overlap).zip(dated.take(overlap)).map { (old, new) -> new.copy(post = old.post) } + newlyObserved
+        recent = overlap.anchors.sortedBy { it.next }.map { anchor ->
+            next.rows[anchor.next].copy(post = recent[anchor.previous].post)
+        } + newlyObserved
     }
     val coverage = if (coveredTop && page.hasEnd && captured.all { it.post.date != null }) WemikaMomentsCoverage.VisibleEnd
         else WemikaMomentsCoverage.Partial
@@ -708,8 +755,7 @@ private suspend fun scrollTimeline(app: MikaApp, service: ScreenAccessibility, f
 }
 
 private fun findLikeMenu(frame: Frame, detail: Detail): LikeMenu? {
-    if (frame.windowId != detail.windowId || !frame.hasDetailHeader() || !frame.hasAuthor(detail.target) ||
-        frame.lines.none { it.y < detail.dateLine.y - 12 && sameTitle(it.text, detail.post.title) }) return null
+    if (frame.windowId != detail.windowId || parseDetail(frame, detail.target)?.identity != detail.identity) return null
     val popup = frame.menuBands.firstOrNull { abs((it.first + it.last) / 2 - detail.dateLine.y) <= 35 }
     val row = frame.lines.filter { abs(it.y - detail.dateLine.y) <= 34 && (popup == null || it.y in popup) }
     val comments = row.filter { menuControlText(it.text) in commentLabels && it.x in 555..890 }
