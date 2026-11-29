@@ -93,6 +93,21 @@ class WemikaMomentsArchiveTest {
     }
 
     @Test
+    fun clippedCaptionMatchesFullTitleDespiteSpacesAroundEmojiPlaceholders() {
+        val directory = tmp.newFolder()
+        val archive = WemikaMomentsArchive(directory, clock)
+        val full = WemikaMomentPost(date, "团队聚会 [庆祝] [加油] 活动回顾.", "link")
+        val clipped = full.copy(title = "团队聚会[庆祝] [加油]活动回顾...", complete = false)
+
+        archive.save(contact, listOf(full))
+        archive.save(contact, listOf(clipped))
+
+        val review = requireNotNull(WemikaMomentsArchive(directory, clock).review(contact))
+        assertEquals(listOf(full), review.posts)
+        assertEquals(1, review.count30d)
+    }
+
+    @Test
     fun combinesListAndDetailWithDifferentCaptionsWhenMediaEvidenceIsUnique() {
         val directory = tmp.newFolder()
         val archive = WemikaMomentsArchive(directory, clock)

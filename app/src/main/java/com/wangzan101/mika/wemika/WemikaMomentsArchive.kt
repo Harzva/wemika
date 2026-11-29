@@ -189,8 +189,8 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
         if (date == null || date != partial.date || kind != partial.kind) return false
         if (publishedTime != null && partial.publishedTime != null && publishedTime != partial.publishedTime) return false
         if (mediaSource != null && partial.mediaSource != null && mediaSource != partial.mediaSource) return false
-        val prefix = partial.caption().text.trimEnd('.', '…', '⋯').trimEnd()
-        return prefix.isNotEmpty() && caption().text.startsWith(prefix)
+        val prefix = partial.caption().text.replace(whitespace, "").trimEnd('.', '…', '⋯')
+        return prefix.isNotEmpty() && caption().text.replace(whitespace, "").startsWith(prefix)
     }
 
     private fun ArchivedPost.mediaMatches(timed: List<ArchivedPost>): List<ArchivedPost> {
