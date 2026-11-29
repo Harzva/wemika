@@ -63,7 +63,8 @@ class InMemoryWemikaStore : WemikaContactStore, WemikaConversationStore, WemikaM
             note = primary.note.ifBlank { secondary.note },
             dealValue = if (primary.dealValue != 0.0) primary.dealValue else secondary.dealValue,
             tags = primary.tags + secondary.tags,
-            aliases = primary.aliases + secondary.aliases + secondary.displayName + alias.trim().takeIf { it.isNotBlank() }.orEmpty(),
+            aliases = primary.aliases + secondary.aliases + secondary.displayName +
+                listOf(secondary.policy.alias, alias.trim()).filter(String::isNotBlank),
             accounts = primary.accounts + secondary.accounts,
             policy = primary.policy.copy(
                 alias = primary.policy.alias.ifBlank { secondary.policy.alias },
@@ -104,8 +105,21 @@ class InMemoryWemikaStore : WemikaContactStore, WemikaConversationStore, WemikaM
 
     @Synchronized
     override fun listForTarget(target: String, limit: Int): List<StoredMessage> =
-        messagesByConversation.values.flatten().filter { normalizeTarget(it.target) == normalizeTarget(target) }
+        messagesFor(setOf(normalizeTarget(target)), emptySet(), limit)
+
+    @Synchronized
+    override fun listForContact(contact: WemikaContact, limit: Int): List<StoredMessage> {
+        val targets = (contact.aliases + contact.displayName + contact.policy.alias)
+            .map(::normalizeTarget).filter { it.isNotEmpty() && aliases[it] == contact.personId }.toSet()
+        val conversations = contact.accounts.map { it.conversationId }.filter(String::isNotBlank).toSet()
+        return messagesFor(targets, conversations, limit)
+    }
+
+    private fun messagesFor(targets: Set<String>, conversations: Set<String>, limit: Int): List<StoredMessage> =
+        messagesByConversation.values.asSequence().flatten()
+            .filter { it.conversationId in conversations || normalizeTarget(it.target) in targets }
             .sortedBy { it.occurredAt }
+            .toList()
             .takeLast(limit.coerceAtLeast(1))
 
     @Synchronized

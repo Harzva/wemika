@@ -119,16 +119,16 @@ class WemikaDomain(
 
     fun allContacts(): List<WemikaContact> = contacts.list()
 
-    /** Run the complete 15D SalesCRM analysis for a contact. */
+    /** Analyze locally stored contact history and an optional normalized score supplied by the operator. */
+    @Synchronized
     fun analyzeContact(
         target: String,
         messages: List<StoredMessage> = emptyList(),
-        previousComposite: Double? = null,
-        momentScore: Double = 0.0,
+        momentScore: Double? = null,
     ): WemikaAnalysis {
         val contact = contacts.find(target) ?: throw WemikaValidationException("未找到联系人档案: $target")
-        val source = messages.ifEmpty { conversations.listForTarget(contact.displayName) }
-        return WemikaAnalytics(clock).analyze(contact, source, previousComposite, momentScore)
+        val source = messages.ifEmpty { conversations.listForContact(contact) }
+        return WemikaAnalytics(clock).analyze(contact, source, momentScore = momentScore)
     }
 
     @Synchronized

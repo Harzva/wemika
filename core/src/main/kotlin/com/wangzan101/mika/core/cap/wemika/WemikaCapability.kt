@@ -62,6 +62,7 @@ private class WemikaWechatTool : AgentTool {
             "note" to str("CRM note, at most 2000 characters."),
             "followUp" to str("Beijing time in YYYY-MM-DDTHH:MM format."),
             "dealValue" to num("Expected deal value."),
+            "momentScore" to num("Optional normalized WeChat Moments interaction score explicitly supplied by the operator for crm_analyze.", min = 0.0, max = 1.0),
             "alias" to str("Optional contact alias."),
             "incomingText" to str("Latest inbound message text for monitor_preview."),
             "replyText" to str("Reply draft supplied by the model for monitor_preview."),
@@ -108,7 +109,7 @@ private class WemikaWechatTool : AgentTool {
                 "crm_reminders" -> reminders(domain)
                 "crm_analyze" -> {
                     val target = a.str("target", max = 200) ?: throw IllegalArgumentException("target required")
-                    analysis(domain.analyzeContact(target))
+                    analysis(domain.analyzeContact(target, momentScore = a.number("momentScore")))
                 }
                 "crm_complete_reminder" -> {
                     val c = domain.completeReminder(a.str("target", max = 200) ?: throw IllegalArgumentException("target required"))

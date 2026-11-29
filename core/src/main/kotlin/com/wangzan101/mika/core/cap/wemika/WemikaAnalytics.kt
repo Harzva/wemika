@@ -68,11 +68,71 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
     fun analyze(
         contact: WemikaContact,
         messages: List<StoredMessage>,
-        previousComposite: Double? = null,
-        momentScore: Double = 0.0,
+        momentScore: Double? = null,
         now: Instant = clock.now(),
     ): WemikaAnalysis {
-        val ordered = messages.sortedBy { it.occurredAt }
+        if (momentScore != null && momentScore !in 0.0..1.0) {
+            throw WemikaValidationException("朋友圈互动分须在 0 到 1 之间")
+        }
+        val ordered = messages.filter { !it.occurredAt.isAfter(now) }.sortedBy { it.occurredAt }
+        val peer = ordered.filter { it.direction == MessageDirection.PEER }
+        val self = ordered.filter { it.direction == MessageDirection.SELF }
+        val sales = salesSignals(ordered)
+        val baseDimensions = snapshotDimensions(ordered, sales, momentScore, now)
+        val base = baseScore(baseDimensions)
+        val neediness = baseDimensions.single { it.key == "neediness_penalty" }.normalized
+
+        // Recompute the same base score as of seven days ago using the available local history.
+        // A manually supplied Moments score applies equally to both snapshots so it cannot create a weekly change.
+        val priorDate = now.minus(Duration.ofDays(7))
+        val priorMessages = ordered.takeWhile { !it.occurredAt.isAfter(priorDate) }
+        val priorBase = priorMessages.takeIf { it.isNotEmpty() }?.let {
+            baseScore(snapshotDimensions(it, salesSignals(it), momentScore, priorDate))
+        }
+        val trendRaw = priorBase?.let { base - it } ?: 0.0
+        val trend = metric(
+            "trend",
+            "周综合变化趋势",
+            "本期基础分与七天前的本地消息基础分之差",
+            trendRaw,
+            trendRaw + 0.5,
+            if (priorBase == null) 0 else 2,
+        )
+        val dimensions = baseDimensions + trend
+        val composite = clamp(base * neediness + trendRaw * 0.2)
+        val signalLevel = when {
+            composite >= 0.70 -> "强意向"
+            composite >= 0.50 -> "中意向"
+            composite >= 0.30 -> "弱意向"
+            composite >= 0.15 -> "冷淡"
+            else -> "无信号"
+        }
+        val formulas = formulas(dimensions, sales, composite, contact.dealValue)
+        val stage = inferStage(contact, composite, sales)
+        val drafts = drafts(contact, stage, formulas, signalLevel)
+        return WemikaAnalysis(
+            personId = contact.personId,
+            displayName = contact.displayName,
+            messageCount = ordered.size,
+            baseScore = round(base),
+            compositeScore = round(composite),
+            signalLevel = signalLevel,
+            interactionPattern = interactionPattern(peer, self),
+            needinessPenalty = neediness,
+            dimensions15 = dimensions,
+            salesSignals = sales,
+            formulas = formulas,
+            inferredStage = stage,
+            drafts = drafts,
+        )
+    }
+
+    private fun snapshotDimensions(
+        ordered: List<StoredMessage>,
+        sales: WemikaSalesSignals,
+        momentScore: Double?,
+        now: Instant,
+    ): List<WemikaMetricValue> {
         val peer = ordered.filter { it.direction == MessageDirection.PEER }
         val self = ordered.filter { it.direction == MessageDirection.SELF }
         val recentCutoff = now.minusSeconds(30L * 86_400L)
@@ -93,9 +153,8 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
         val volumeTrend = trendRatio(recent.size, ordered.count { it.occurredAt.isBefore(recentCutoff) && !it.occurredAt.isBefore(recentCutoff.minusSeconds(30L * 86_400L)) })
         val latencyTrend = latencyTrend(ordered, recentCutoff)
         val neediness = needinessPenalty(recentPeer.size, recentSelf.size)
-        val sales = salesSignals(ordered)
         val signal = clamp(sales.keywordHits / 5.0)
-        val baseDimensions = listOf(
+        return listOf(
             metric("fback", "回复字数比", "客户相对我方的表达投入度", fbackRaw, fback, ordered.size),
             metric("rlatency", "回复速度比", "双向消息响应速度平衡", latency.raw, latency.normalized, latency.sample),
             metric("fback_quality", "回复质量深度", "正向互动与追问质量", quality, quality, peer.size),
@@ -105,48 +164,11 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
             metric("recent", "距最后互动新鲜度", "近期活跃衰减", recentValue, recentValue, ordered.size),
             metric("active_days", "30 天活跃天数", "窗口期有效互动天数", activeDays, clamp(activeDays), recent.size),
             metric("msg_count", "有效消息总量", "累计沉淀消息密度", ordered.size.toDouble(), count, ordered.size),
-            metric("moments", "朋友圈互动", "好友与我在朋友圈的点赞、评论往来", momentScore, clamp(momentScore), 0),
+            metric("moments", "朋友圈互动", "操作员提供的归一化点赞、评论互动分", momentScore ?: 0.0, momentScore ?: 0.0, if (momentScore == null) 0 else 1),
             metric("msg_volume_trend", "消息量变化趋势", "近期消息量环比变化", volumeTrend.raw, volumeTrend.normalized, recent.size),
             metric("latency_trend", "响应速度趋势", "近期回复响应提速变化", latencyTrend.raw, latencyTrend.normalized, ordered.size),
             metric("neediness_penalty", "防过度追问惩罚", "我方消息占比过高时的降权系数", neediness, neediness, recent.size),
             metric("signal_flags_score", "购买/询价信号分", "报价、预算、决策人、试用关键信号", sales.keywordHits.toDouble(), signal, ordered.size),
-        )
-        val base = weightedBase(baseDimensions)
-        val trendRaw = previousComposite?.let { clamp(base - it, -1.0, 1.0) } ?: 0.0
-        val trend = clamp(trendRaw + 0.5)
-        val dimensions = baseDimensions + metric(
-            "trend",
-            "周综合变化趋势",
-            "相对前周期的分数变化",
-            trendRaw,
-            trend,
-            if (previousComposite == null) 0 else 2,
-        )
-        val composite = clamp(base * neediness + trendRaw * 0.2)
-        val signalLevel = when {
-            composite >= 0.70 -> "强意向"
-            composite >= 0.50 -> "中意向"
-            composite >= 0.30 -> "弱意向"
-            composite >= 0.15 -> "冷淡"
-            else -> "无信号"
-        }
-        val formulas = formulas(dimensions, sales, composite, contact.dealValue)
-        val stage = inferStage(contact, composite, sales)
-        val drafts = drafts(contact, stage, formulas, signalLevel)
-        return WemikaAnalysis(
-            personId = contact.personId,
-            displayName = contact.displayName,
-            messageCount = ordered.size,
-            baseScore = round(base),
-            compositeScore = round(composite),
-            signalLevel = signalLevel,
-            interactionPattern = interactionPattern(peer, self),
-            needinessPenalty = round(neediness),
-            dimensions15 = dimensions,
-            salesSignals = sales,
-            formulas = formulas,
-            inferredStage = stage,
-            drafts = drafts,
         )
     }
 
@@ -227,8 +249,9 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
     }
 
     private fun latencyMetric(messages: List<StoredMessage>): NumericMetric {
-        val self = mutableListOf<Long>(); val peer = mutableListOf<Long>()
-        messages.zipWithNext().forEach { (a, b) ->
+        val self = mutableListOf<Long>()
+        val peer = mutableListOf<Long>()
+        messages.groupBy { it.conversationId }.values.flatMap { it.zipWithNext() }.forEach { (a, b) ->
             val gap = Duration.between(a.occurredAt, b.occurredAt).seconds
             if (gap in 1..14_400 && a.direction != b.direction) {
                 if (b.direction == MessageDirection.SELF) self += gap else peer += gap
@@ -281,8 +304,8 @@ class WemikaAnalytics(private val clock: WemikaClock = WemikaNoopAdapters.clock)
         else -> "neutral"
     }
 
-    private fun weightedBase(dimensions: List<WemikaMetricValue>): Double {
-        val weighted = dimensions.filter { it.key !in setOf("trend", "neediness_penalty", "signal_flags_score") }
+    private fun baseScore(dimensions: List<WemikaMetricValue>): Double {
+        val weighted = dimensions.filter { it.key !in setOf("neediness_penalty", "signal_flags_score") }
         return weighted.map { it.normalized }.average().coerceIn(0.0, 1.0)
     }
 

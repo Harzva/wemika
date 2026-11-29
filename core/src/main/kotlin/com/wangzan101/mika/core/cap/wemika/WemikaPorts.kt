@@ -21,6 +21,7 @@ interface WemikaConversationStore {
     fun append(message: IncomingMessage): MessageInsertResult
     fun list(conversationId: String, limit: Int = 100): List<StoredMessage>
     fun listForTarget(target: String, limit: Int = 500): List<StoredMessage> = emptyList()
+    fun listForContact(contact: WemikaContact, limit: Int = 500): List<StoredMessage> = listForTarget(contact.displayName, limit)
 }
 
 interface WemikaMonitorStateStore {

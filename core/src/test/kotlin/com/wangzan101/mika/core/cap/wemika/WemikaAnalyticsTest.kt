@@ -1,6 +1,7 @@
 package com.wangzan101.mika.core.cap.wemika
 
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,21 +47,26 @@ class WemikaAnalyticsTest {
     }
 
     @Test
-    fun trendUsesBaseScoreDeltaWhenPreviousScoreIsProvided() {
+    fun trendComparesTheSameScoringAgainstStoredHistorySevenDaysAgo() {
         val contact = WemikaContact(
             personId = "person_1",
             displayName = "张总",
             createdAt = now,
             updatedAt = now,
         )
-        val messages = listOf(
-            message("m1", MessageDirection.PEER, "想了解一下方案详情", now.minusSeconds(3600)),
-            message("m2", MessageDirection.SELF, "可以，我整理资料给您", now.minusSeconds(3300)),
-        )
-        val result = WemikaAnalytics(WemikaClock { now }).analyze(contact, messages, previousComposite = 0.0)
+        val priorDate = now.minus(7, ChronoUnit.DAYS)
+        val oldMessage = message("old", MessageDirection.PEER, "你好", priorDate)
+        val newMessage = message("new", MessageDirection.PEER, "我们有预算，想了解一下方案详情？", now)
+        val analyzer = WemikaAnalytics(WemikaClock { now })
+        val result = analyzer.analyze(contact, listOf(oldMessage, newMessage))
+        val prior = analyzer.analyze(contact, listOf(oldMessage, newMessage), now = priorDate)
         val trend = result.dimensions15.single { it.key == "trend" }
-        assertEquals(result.baseScore, trend.raw, 0.0001)
+        assertEquals(1, prior.messageCount)
+        assertEquals(result.baseScore - prior.baseScore, trend.raw, 0.0002)
         assertEquals(2, trend.sampleSize)
+        assertEquals(0, prior.dimensions15.single { it.key == "trend" }.sampleSize)
+        assertEquals(trend.raw, analyzer.analyze(contact, listOf(oldMessage, newMessage), momentScore = 0.8)
+            .dimensions15.single { it.key == "trend" }.raw, 0.0001)
     }
 
     private fun message(id: String, direction: MessageDirection, text: String, at: Instant) = StoredMessage(

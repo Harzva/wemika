@@ -53,6 +53,9 @@ class JsonWemikaStore(private val file: File) : WemikaContactStore, WemikaConver
     override fun listForTarget(target: String, limit: Int): List<StoredMessage> = memory.listForTarget(target, limit)
 
     @Synchronized
+    override fun listForContact(contact: WemikaContact, limit: Int): List<StoredMessage> = memory.listForContact(contact, limit)
+
+    @Synchronized
     override fun load(target: String): MonitorCheckpoint? = memory.load(target)
 
     @Synchronized
