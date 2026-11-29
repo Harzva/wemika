@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,7 @@ import com.wangzan101.mika.ui.components.MikaTextField
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,9 +43,11 @@ internal class WemikaMomentsRuntime(filesDir: File) {
     private val archive = WemikaMomentsArchive(filesDir)
     private val mutable = MutableStateFlow(Result())
     val state = mutable.asStateFlow()
+    private var captureJob: Job? = null
 
     data class Result(val contact: String = "", val running: Boolean = false,
-        val review: WemikaMomentsReview? = null, val error: String? = null)
+        val review: WemikaMomentsReview? = null, val error: String? = null,
+        val capture: WemikaMomentsCapture? = null)
 
     fun start(context: Context, contact: String, like: Boolean) {
         if (mutable.value.running) return
@@ -56,23 +60,32 @@ internal class WemikaMomentsRuntime(filesDir: File) {
         mutable.value = Result(contact, running = true)
         // Resuming an existing task keeps the selected post. Startup intents can reset WeChat to its inbox.
         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-        app.appScope.launch(Dispatchers.IO) {
+        captureJob = app.appScope.launch(Dispatchers.IO) {
             try {
                 delay(850)
-                val posts = captureWemikaMoments(app, contact, like)
-                mutable.value = Result(contact, review = archive.save(contact, posts))
+                val captured = captureWemikaMoments(app, contact, like)
+                val review = archive.save(contact, captured.posts)
+                mutable.value = Result(contact, review = review, capture = captured)
+                Log.i(TAG, "pages=${captured.pages} coverage=${captured.coverage} like=${captured.likeOutcome} " +
+                    "observed=${captured.posts.size} archived=${review.confirmedCount} " +
+                    "sevenDays=${review.count7d} thirtyDays=${review.count30d} undated=${review.undated}")
             } catch (e: CancellationException) {
                 mutable.value = Result(contact)
                 throw e
             } catch (e: Exception) {
                 mutable.value = Result(contact, error = e.message ?: app.getString(R.string.wemika_crm_error))
+                Log.w(TAG, "collection_failed=${e::class.simpleName}")
             }
         }
     }
 
+    fun stop() { captureJob?.cancel() }
+
     suspend fun review(contact: String) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         if (!mutable.value.running) mutable.value = Result(contact, review = archive.review(contact))
     }
+
+    private companion object { const val TAG = "WeMikaMoments" }
 }
 
 @Composable
@@ -115,16 +128,40 @@ internal fun WemikaMomentsDialog(onClose: () -> Unit) {
                 if (result.contact == contact) {
                     if (result.running) Text(stringResource(R.string.wemika_moments_running))
                     result.error?.let { Text(it) }
+                    result.capture?.let { capture ->
+                        val coverage = when (capture.coverage) {
+                            WemikaMomentsCoverage.SelectedPost -> R.string.wemika_moments_scope_selected
+                            WemikaMomentsCoverage.VisibleEnd -> R.string.wemika_moments_scope_end
+                            WemikaMomentsCoverage.Partial -> R.string.wemika_moments_scope_partial
+                        }
+                        Text(stringResource(coverage, capture.pages))
+                        val like = when (capture.likeOutcome) {
+                            WemikaMomentsLikeOutcome.LikedNow -> R.string.wemika_moments_like_new
+                            WemikaMomentsLikeOutcome.AlreadyLiked -> R.string.wemika_moments_like_existing
+                            null -> null
+                        }
+                        like?.let { Text(stringResource(it)) }
+                    }
                     result.review?.let { review ->
-                        Text(stringResource(R.string.wemika_moments_summary, review.posts.size, review.count7d, review.count30d, review.undated))
+                        Text(stringResource(R.string.wemika_moments_summary, review.confirmedCount, review.count7d, review.count30d, review.undated))
+                        if (review.partial > 0) Text(stringResource(R.string.wemika_moments_truncated, review.partial))
+                        val months = review.countsByMonth
+                        if (months.isNotEmpty()) {
+                            Text(stringResource(R.string.wemika_moments_months,
+                                months.toSortedMap(reverseOrder()).entries.take(6).joinToString(" · ") { (month, count) -> "$month $count" }))
+                        }
                         review.posts.forEach { post ->
-                            Text(listOfNotNull(post.date, post.kind, post.title,
+                            Text(listOfNotNull(post.date, post.publishedTime, post.kind, post.title,
                                 if (post.liked == true) stringResource(R.string.wemika_moments_liked) else null).joinToString(" · "))
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClose) { Text(stringResource(R.string.done)) } },
+        confirmButton = {
+            TextButton(if (result.running) runtime::stop else onClose) {
+                Text(stringResource(if (result.running) R.string.wemika_moments_stop else R.string.done))
+            }
+        },
     )
 }

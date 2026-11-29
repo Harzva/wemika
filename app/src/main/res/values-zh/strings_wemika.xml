@@ -30,4 +30,12 @@
     <string name="wemika_moments_running">请切回已打开的微信朋友圈。</string>
     <string name="wemika_moments_summary">已归档 %1$d 条 · 近 7 天 %2$d 条 · 近 30 天 %3$d 条 · 日期未知 %4$d 条</string>
     <string name="wemika_moments_liked">已点赞</string>
+    <string name="wemika_moments_scope_selected">单条动态 · %1$d 屏</string>
+    <string name="wemika_moments_scope_end">已到可见范围末尾 · %1$d 屏</string>
+    <string name="wemika_moments_scope_partial">部分采集 · %1$d 屏</string>
+    <string name="wemika_moments_like_new">WeMika 已点赞并核验</string>
+    <string name="wemika_moments_like_existing">已核验为此前点赞</string>
+    <string name="wemika_moments_months">最近有动态的月份 · %1$s</string>
+    <string name="wemika_moments_stop">停止读取</string>
+    <string name="wemika_moments_truncated">标题仅部分可见 · %1$d 条</string>
 </resources>

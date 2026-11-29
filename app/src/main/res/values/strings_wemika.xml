@@ -30,4 +30,12 @@
     <string name="wemika_moments_running">Switch back to the open WeChat Moments page.</string>
     <string name="wemika_moments_summary">%1$d archived · %2$d last 7 days · %3$d last 30 days · %4$d undated</string>
     <string name="wemika_moments_liked">Liked</string>
+    <string name="wemika_moments_scope_selected">Selected post · %1$d screen</string>
+    <string name="wemika_moments_scope_end">Reached the visible end · %1$d screens</string>
+    <string name="wemika_moments_scope_partial">Partial scan · %1$d screens</string>
+    <string name="wemika_moments_like_new">Liked by WeMika and verified</string>
+    <string name="wemika_moments_like_existing">Already liked · verified</string>
+    <string name="wemika_moments_months">Recent months with posts · %1$s</string>
+    <string name="wemika_moments_stop">Stop reading</string>
+    <string name="wemika_moments_truncated">Truncated visible titles · %1$d</string>
 </resources>
