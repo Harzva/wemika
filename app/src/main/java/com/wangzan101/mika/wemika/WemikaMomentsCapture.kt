@@ -2,6 +2,9 @@ package com.wangzan101.mika.wemika
 
 import android.app.KeyguardManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -103,7 +106,7 @@ internal suspend fun captureWemikaMoments(app: MikaApp, contact: String, request
 
         // Never retry the mutation. Reopening the menu is only to verify the resulting state.
         delay(420)
-        frame = readMoments(app, service)
+        frame = readMoments(app, service, target)
         menu = findLikeMenu(frame, detail)
         if (menu == null) {
             val after = parseDetail(frame, target)
@@ -126,6 +129,7 @@ private data class Frame(
     val lines: List<Line>, val controls: List<Line>, val dots: List<Pair<Int, Int>>, val width: Int, val height: Int,
     val windowId: Int, val generation: Long, val menuBands: List<IntRange>,
     val treeLines: Int, val ocrLines: Int, val sidebarLines: Int, val anchorLines: Int,
+    val timelineCards: List<TimelineCard>, val segmentedDates: List<TimelineDate>,
 )
 
 private data class Detail(
@@ -173,7 +177,8 @@ private suspend fun readInitialView(app: MikaApp, service: ScreenAccessibility, 
         Log.i(TAG, "stage=initial attempt=${attempt + 1} tree=${frame.treeLines} ocr=${frame.ocrLines} " +
             "sidebar=${frame.sidebarLines} anchorOcr=${frame.anchorLines} owner=${owner != null || frame.hasAuthor(target)} " +
             "cover=${owner == TimelineOwner.Cover} header=${frame.hasDetailHeader()} detail=${detail != null} " +
-            "dates=${timelineDates(frame).size} rows=${page?.rows?.size ?: 0}")
+            "dates=${timelineDates(frame).size} rows=${page?.rows?.size ?: 0} " +
+            "segmented=${frame.segmentedDates.size} dots=${frame.dots.isNotEmpty()}")
         val observation = InitialView(frame, detail, page?.takeIf { it.rows.isNotEmpty() })
         if (detail != null || observation.timeline != null) return observation
         latest = observation
@@ -219,12 +224,19 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
         val controls = entries.filter { it.element.clickable && !it.element.secret }
             .mapNotNull { line(it.element.name, it.element.bounds, allowEmpty = true) }
         val full = recognize(bitmap.copy(Bitmap.Config.ARGB_8888, false), 4_500).mapNotNull { line(it.text, it.bounds) }
-        val visible = text + full
+        val base = text + full
+        val toolbar = if (target != null && base.none(::detailHeader) &&
+            (!readingTimeline || timelineOwner(base, target) == null)) {
+            recognizeRegion(bitmap, 248, 18, 752, 106, scale = 2)
+        } else emptyList()
+        val visible = base + toolbar
         val detail = visible.any(::detailHeader)
         val sidebar = if (readingTimeline && !detail) {
             if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
             recognizeRegion(bitmap, 0, 100, 188, 940)
         } else emptyList()
+        val cards = if (readingTimeline && !detail) timelineCards(bitmap) else emptyList()
+        val segmented = if (cards.any { it.stamp != null }) recognizeTimelineStamps(bitmap, cards) else emptyList()
         val anchors = when {
             target == null -> emptyList()
             detail && visible.none { it.text == target && it.y in 90..410 } ->
@@ -234,8 +246,9 @@ private suspend fun readMomentFrame(app: MikaApp, service: ScreenAccessibility, 
             else -> emptyList()
         }
         if (!currentWindow(app, service, windowId, generation)) throw MomentsPageChanging()
-        return Frame((text + sidebar + anchors + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
-            controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size, anchors.size)
+        return Frame((text + sidebar + anchors + toolbar + full).distinctBy { Triple(it.text, it.x / 12, it.y / 12) },
+            controls, dots, width, height, windowId, generation, menuBands, text.size, full.size, sidebar.size,
+            anchors.size + toolbar.size, cards, segmented)
     } finally {
         bitmap.recycle()
     }
@@ -249,13 +262,14 @@ private suspend fun recognize(bitmap: Bitmap, timeoutMs: Long): List<VisibleText
     emptyList()
 }
 
-private suspend fun recognizeRegion(bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int): List<Line> {
+private suspend fun recognizeRegion(bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int, scale: Int = 1): List<Line> {
     val x = bitmap.width * left / 999
     val y = bitmap.height * top / 999
     val width = bitmap.width * right / 999 - x
     val height = bitmap.height * bottom / 999 - y
     val region = Bitmap.createBitmap(bitmap, x, y, width, height)
-    return recognize(region, 3_200).mapNotNull { result ->
+    val input = if (scale == 1) region else Bitmap.createScaledBitmap(region, width * scale, height * scale, true).also { region.recycle() }
+    return recognize(input, 3_200).mapNotNull { result ->
         if (result.bounds.size != 4) return@mapNotNull null
         val bounds = result.bounds.mapIndexed { index, value ->
             if (index % 2 == 0) normalize(x + value * (width - 1) / 999, bitmap.width)
@@ -321,7 +335,7 @@ private fun compact(text: String): String = clean(text).replace(spaces, "")
 // OCR sometimes includes the outline icon in the same line as its button text.
 private fun menuControlText(text: String): String = compact(text).trimStart('口', '□', '○', '♡', '♥', '❤', '\uFE0F')
 
-private fun detailHeader(line: Line) = line.text in detailLabels && line.x in 250..750 && line.y in 20..105
+private fun detailHeader(line: Line) = compact(line.text) in detailLabels && line.x in 245..755 && line.y in 20..106
 private fun Frame.hasDetailHeader() = lines.any(::detailHeader)
 private fun Frame.hasAuthor(target: String) = lines.any { it.text == target && it.left < 560 && it.y in 90..410 }
 
@@ -364,8 +378,107 @@ private fun momentKind(parts: List<Line>, title: String): String = when {
 }
 
 private data class TimelineDate(val marker: Line, val day: Int, val month: Int)
-private data class TimelineRow(val day: Int, val month: Int, val explicitYear: Int?, val y: Int, val post: WemikaMomentPost)
+private data class StampGeometry(val day: List<Rect>, val month: List<Rect>, val marker: Line)
+private data class TimelineCard(val top: Int, val bottom: Int, val fingerprint: IntArray, val stamp: StampGeometry?)
+private data class TimelineRow(
+    val day: Int, val month: Int, val explicitYear: Int?, val y: Int, val post: WemikaMomentPost, val card: TimelineCard?,
+)
 private data class TimelinePage(val rows: List<TimelineRow>, val hasCover: Boolean, val hasEnd: Boolean)
+
+private fun pixel(bitmap: Bitmap, x: Int, y: Int): Int =
+    bitmap.getPixel(x * (bitmap.width - 1) / 999, y * (bitmap.height - 1) / 999)
+
+/** Picture/link cards have a wide, uninterrupted gray background at both edges on the observed layout. */
+private fun timelineCards(bitmap: Bitmap): List<TimelineCard> {
+    val output = mutableListOf<TimelineCard>()
+    var start: Int? = null
+    for (y in 139..944) {
+        val sample = pixel(bitmap, 214, y)
+        val value = Color.red(sample)
+        val gray = y < 944 && value in 242..249 && Color.green(sample) == value && Color.blue(sample) == value &&
+            pixel(bitmap, 218, y) == sample && pixel(bitmap, 949, y) == sample && pixel(bitmap, 953, y) == sample
+        if (gray && start == null) start = y
+        if (!gray) {
+            val top = start
+            start = null
+            if (top != null && top > 139 && y < 944 && y - top >= 26) {
+                val stamp = stampGeometry(bitmap, top)
+                output += TimelineCard(top, y - 1, cardFingerprint(bitmap, top, y - 1), stamp)
+            }
+        }
+    }
+    return output
+}
+
+private fun cardFingerprint(bitmap: Bitmap, top: Int, bottom: Int): IntArray = IntArray(24 * 16) { index ->
+    val x = 230 + index % 24 * 29
+    val y = top + (index / 24 + 1) * (bottom - top) / 17
+    val sample = pixel(bitmap, x, y)
+    (Color.red(sample) * 3 + Color.green(sample) * 6 + Color.blue(sample)) / 10
+}
+
+/** Extract the large day glyph groups and the smaller month digits from their actual ink columns. */
+private fun stampGeometry(bitmap: Bitmap, cardTop: Int): StampGeometry? {
+    val glyphs = mutableListOf<Rect>()
+    var glyph: Rect? = null
+    for (x in 26..181) {
+        val black = (cardTop + 2..cardTop + 32).filter { y ->
+            val value = pixel(bitmap, x, y)
+            x < 181 && maxOf(Color.red(value), Color.green(value), Color.blue(value)) < 105
+        }
+        if (black.size >= 2) {
+            val existing = glyph
+            if (existing == null) glyph = Rect(x, black.first(), x + 1, black.last() + 1)
+            else existing.union(x, black.first(), x + 1, black.last() + 1)
+        } else {
+            glyph?.takeIf { it.width() >= 2 }?.let(glyphs::add)
+            glyph = null
+        }
+    }
+    val day = glyphs.takeWhile { it.height() >= 15 }
+    val short = glyphs.drop(day.size)
+    if (day.size !in 1..2 || short.size !in 2..3 || short.any { it.height() !in 7..14 } || day.first().left !in 34..63 ||
+        short.last().width() !in 14..32 || short.first().left - day.last().right !in 0..22) return null
+    val marker = Line("", day.first().left, day.minOf { it.top }, short.last().right, short.maxOf { it.bottom })
+    return StampGeometry(day, short.dropLast(1), marker)
+}
+
+/** Feed isolated numeric glyphs to the on-device OCR in a single batch. No date is inferred from a dropped digit. */
+private suspend fun recognizeTimelineStamps(bitmap: Bitmap, cards: List<TimelineCard>): List<TimelineDate> {
+    val stamps = cards.mapNotNull { it.stamp }
+    if (stamps.isEmpty()) return emptyList()
+    val cellHeight = 104
+    val cells = stamps.flatMap { listOf(it.day, it.month) }
+    val sheet = Bitmap.createBitmap(260, cells.size * cellHeight, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(sheet).apply { drawColor(Color.WHITE) }
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    cells.forEachIndexed { index, glyphs ->
+        val src = Rect(
+            (glyphs.first().left - 2) * bitmap.width / 999,
+            (glyphs.minOf { it.top } - 2) * bitmap.height / 999,
+            (glyphs.last().right + 2) * bitmap.width / 999,
+            (glyphs.maxOf { it.bottom } + 2) * bitmap.height / 999,
+        )
+        val height = 64
+        val width = (height * src.width() / src.height()).coerceIn(34, 200)
+        val top = index * cellHeight + 18
+        canvas.drawBitmap(bitmap, src, Rect(32, top, 32 + width, top + height), paint)
+    }
+    val lines = recognize(sheet, 4_000)
+    val numbers = lines.mapNotNull { line ->
+        if (line.bounds.size != 4) return@mapNotNull null
+        val y = (line.bounds[1] + line.bounds[3]) * cells.size * cellHeight / 1998
+        val index = (y / cellHeight).takeIf { it in cells.indices } ?: return@mapNotNull null
+        val digits = compact(line.text)
+        if (digits.length != cells[index].size || !timelineDay.matches(digits)) return@mapNotNull null
+        index to (digits.toIntOrNull() ?: return@mapNotNull null)
+    }.groupBy({ it.first }, { it.second })
+    return stamps.mapIndexedNotNull { index, stamp ->
+        val day = numbers[index * 2]?.distinct()?.singleOrNull()?.takeIf { it in 1..31 } ?: return@mapIndexedNotNull null
+        val month = numbers[index * 2 + 1]?.distinct()?.singleOrNull()?.takeIf { it in 1..12 } ?: return@mapIndexedNotNull null
+        TimelineDate(stamp.marker, day, month)
+    }
+}
 
 private enum class TimelineOwner { Cover, Toolbar }
 
@@ -402,12 +515,43 @@ private fun timelineDates(frame: Frame): List<TimelineDate> {
             TimelineDate(marker, day, month)
         }
     }.filter { it.day in 1..31 && it.month in 1..12 }.sortedBy { it.marker.y }
-    return candidates.fold(mutableListOf<TimelineDate>()) { rows, row ->
+    val fallback = candidates.fold(mutableListOf<TimelineDate>()) { rows, row ->
         if (rows.none { it.day == row.day && it.month == row.month && abs(it.marker.y - row.marker.y) < 18 }) rows.add(row)
         rows
     }.filter { candidate -> candidates.none { other ->
         abs(candidate.marker.y - other.marker.y) < 12 && (candidate.day != other.day || candidate.month != other.month)
-    } }
+    } }.filter { candidate ->
+        val nearby = frame.timelineCards.mapNotNull { it.stamp }.minByOrNull { abs(it.marker.y - candidate.marker.y) }
+            ?.takeIf { abs(it.marker.y - candidate.marker.y) < 23 }
+        val monthDigits = if (candidate.month >= 10) 2 else 1
+        (nearby == null || nearby.month.size == monthDigits) &&
+            frame.segmentedDates.none { abs(it.marker.y - candidate.marker.y) < 23 }
+    }
+    return (frame.segmentedDates + fallback).sortedBy { it.marker.y }
+}
+
+private fun timelineTitle(parts: List<Line>, card: TimelineCard?): String? {
+    val readable = parts.filter { usableTitle(it.text) && videoTimelineSource.matchEntire(it.text) == null &&
+        it.text.count(Char::isLetterOrDigit) >= 4 && (card == null || (it.right - it.left >= 95 && it.right >= 398)) }
+    val title = readable.firstOrNull { it.text.count { ch -> ch in '\u3400'..'\u9fff' } >= 3 }
+        ?: readable.firstOrNull()
+    return title?.text ?: if (card == null) parts.firstOrNull { usableTitle(it.text) }?.text
+        else parts.firstOrNull { videoTimelineSource.matches(it.text) }?.text
+}
+
+private fun sameCard(first: TimelineCard?, second: TimelineCard?): Boolean {
+    if (first == null || second == null || abs((first.bottom - first.top) - (second.bottom - second.top)) > 4) return false
+    val a = first.fingerprint
+    val b = second.fingerprint
+    if (a.count { it < 210 } < 18 || b.count { it < 210 } < 18) return false
+    var distance = 0
+    var distant = 0
+    for (index in a.indices) {
+        val difference = abs(a[index] - b[index])
+        distance += difference
+        if (difference > 35) distant++
+    }
+    return distance <= a.size * 10 && distant <= a.size / 10
 }
 
 private fun parseTimeline(frame: Frame, target: String): TimelinePage? {
@@ -419,13 +563,16 @@ private fun parseTimeline(frame: Frame, target: String): TimelinePage? {
     }.sortedBy { it.first }
     val rows = dates.mapIndexedNotNull { index, row ->
         val marker = row.marker
+        val card = frame.timelineCards.singleOrNull { marker.y in it.top + 3..it.top + 37 }
         val bottom = minOf(dates.getOrNull(index + 1)?.marker?.top ?: 940,
-            headers.firstOrNull { it.first > marker.y }?.first ?: 940)
-        val parts = frame.lines.filter { it.left >= 180 && it.y in (marker.top - 7) until bottom }.sortedBy { it.y }
-        val title = parts.firstOrNull { usableTitle(it.text) }?.text ?: return@mapIndexedNotNull null
+            headers.firstOrNull { it.first > marker.y }?.first ?: 940, card?.bottom?.plus(1) ?: 940)
+        val top = card?.top ?: marker.top - 7
+        val parts = frame.lines.filter { it.left >= 180 && it.y in top until bottom }.sortedBy { it.y }
+        val title = timelineTitle(parts, card) ?: return@mapIndexedNotNull null
         val year = headers.lastOrNull { it.first < marker.y - 4 }?.second
-        TimelineRow(row.day, row.month, year, marker.y, WemikaMomentPost(null, title.take(500), momentKind(parts, title),
-            complete = titleComplete(title), mediaSource = mediaSource(parts, videoTimelineSource)))
+        TimelineRow(row.day, row.month, year, card?.top ?: marker.y,
+            WemikaMomentPost(null, title.take(500), momentKind(parts, title),
+                complete = titleComplete(title) && !videoTimelineSource.matches(title), mediaSource = mediaSource(parts, videoTimelineSource)), card)
     }
     val end = frame.lines.any { it.x in 240..760 && it.y in 300..925 &&
         it.y > (rows.lastOrNull()?.y ?: 0) && endOfTimeline.matches(compact(it.text)) }
@@ -444,7 +591,8 @@ private fun sameTitle(first: String, second: String): Boolean {
 private fun timelineOverlap(previous: List<TimelineRow>, next: List<TimelineRow>): Int? {
     val options = (1..minOf(previous.size, next.size)).filter { count ->
         val pairs = previous.takeLast(count).zip(next.take(count))
-        if (!pairs.all { (old, new) -> old.day == new.day && old.month == new.month && sameTitle(old.post.title, new.post.title) &&
+        if (!pairs.all { (old, new) -> old.day == new.day && old.month == new.month &&
+                (sameTitle(old.post.title, new.post.title) || sameCard(old.card, new.card)) &&
                 (old.post.date == null || new.explicitYear == null || old.post.date.take(4).toInt() == new.explicitYear) }) return@filter false
         val shifts = pairs.map { (old, new) -> old.y - new.y }
         shifts.all { it in 15..720 && abs(it - shifts.first()) <= 75 }
@@ -454,7 +602,8 @@ private fun timelineOverlap(previous: List<TimelineRow>, next: List<TimelineRow>
 
 private fun sameTimelineViewport(previous: List<TimelineRow>, next: List<TimelineRow>): Boolean =
     previous.size == next.size && previous.zip(next).all { (old, new) ->
-        old.day == new.day && old.month == new.month && abs(old.y - new.y) < 15 && sameTitle(old.post.title, new.post.title)
+        old.day == new.day && old.month == new.month && abs(old.y - new.y) < 15 &&
+            (sameTitle(old.post.title, new.post.title) || sameCard(old.card, new.card))
     }
 
 private fun dateRows(rows: List<TimelineRow>, lastDate: LocalDate?, coverYear: Int?, today: LocalDate): List<TimelineRow> {
@@ -485,7 +634,7 @@ private suspend fun readTimeline(
     while (!page.hasEnd && pages < MAX_TIMELINE_PAGES) {
         val current = frame
         val nextFrame = try {
-            withTimeoutOrNull(12_000) {
+            withTimeoutOrNull(15_000) {
                 if (!scrollTimeline(app, service, current)) return@withTimeoutOrNull null
                 delay(575)
                 readMoments(app, service, target, readingTimeline = true)
@@ -505,7 +654,8 @@ private suspend fun readTimeline(
         }
         val next = parseTimeline(nextFrame, target)
         Log.i(TAG, "stage=page page=${pages + 1} tree=${nextFrame.treeLines} ocr=${nextFrame.ocrLines} " +
-            "sidebar=${nextFrame.sidebarLines} owner=${next != null} dates=${timelineDates(nextFrame).size} rows=${next?.rows?.size ?: 0}")
+            "sidebar=${nextFrame.sidebarLines} owner=${next != null} dates=${timelineDates(nextFrame).size} " +
+            "segmented=${nextFrame.segmentedDates.size} rows=${next?.rows?.size ?: 0}")
         if (next == null) {
             stopReason = "page_unverified"
             break
@@ -585,7 +735,7 @@ private suspend fun openLikeMenu(app: MikaApp, service: ScreenAccessibility, fra
         .filter { abs(it.second - verified.dateLine.y) <= 18 }.minByOrNull { abs(it.second - verified.dateLine.y) } ?: return null
     if (!tap(app, service, frame, position.first, position.second)) return null
     delay(325)
-    return readMoments(app, service)
+    return readMoments(app, service, detail.target)
 }
 
 private suspend fun tap(app: MikaApp, service: ScreenAccessibility, frame: Frame, x: Int, y: Int): Boolean =
