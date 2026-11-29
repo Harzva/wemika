@@ -103,6 +103,12 @@ class InMemoryWemikaStore : WemikaContactStore, WemikaConversationStore, WemikaM
         messagesByConversation[conversationId].orEmpty().takeLast(limit.coerceAtLeast(1))
 
     @Synchronized
+    override fun listForTarget(target: String, limit: Int): List<StoredMessage> =
+        messagesByConversation.values.flatten().filter { normalizeTarget(it.target) == normalizeTarget(target) }
+            .sortedBy { it.occurredAt }
+            .takeLast(limit.coerceAtLeast(1))
+
+    @Synchronized
     override fun load(target: String): MonitorCheckpoint? = monitorStates[normalizeTarget(target)]
 
     @Synchronized

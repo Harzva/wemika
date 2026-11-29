@@ -20,6 +20,7 @@ data class MessageInsertResult(val inserted: Boolean, val message: StoredMessage
 interface WemikaConversationStore {
     fun append(message: IncomingMessage): MessageInsertResult
     fun list(conversationId: String, limit: Int = 100): List<StoredMessage>
+    fun listForTarget(target: String, limit: Int = 500): List<StoredMessage> = emptyList()
 }
 
 interface WemikaMonitorStateStore {

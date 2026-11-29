@@ -119,6 +119,18 @@ class WemikaDomain(
 
     fun allContacts(): List<WemikaContact> = contacts.list()
 
+    /** Run the complete 15D SalesCRM analysis for a contact. */
+    fun analyzeContact(
+        target: String,
+        messages: List<StoredMessage> = emptyList(),
+        previousComposite: Double? = null,
+        momentScore: Double = 0.0,
+    ): WemikaAnalysis {
+        val contact = contacts.find(target) ?: throw WemikaValidationException("未找到联系人档案: $target")
+        val source = messages.ifEmpty { conversations.listForTarget(contact.displayName) }
+        return WemikaAnalytics(clock).analyze(contact, source, previousComposite, momentScore)
+    }
+
     @Synchronized
     fun takeover(target: String, reason: String = "manual_human_takeover"): MonitorCheckpoint {
         val current = state(target)

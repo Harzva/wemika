@@ -54,7 +54,7 @@ private class WemikaWechatTool : AgentTool {
         mapOf(
             "action" to str(
                 "CRM or monitor action.",
-                listOf("crm_overview", "crm_enroll", "crm_update", "crm_reminders", "crm_complete_reminder", "crm_reschedule", "crm_merge", "takeover", "resume", "monitor_preview", "send_current"),
+                listOf("crm_overview", "crm_enroll", "crm_update", "crm_analyze", "crm_reminders", "crm_complete_reminder", "crm_reschedule", "crm_merge", "takeover", "resume", "monitor_preview", "send_current"),
             ),
             "target" to str("WeChat contact display name, remark, or alias."),
             "secondaryTarget" to str("Secondary contact to merge into target."),
@@ -106,6 +106,10 @@ private class WemikaWechatTool : AgentTool {
                     contact(c)
                 }
                 "crm_reminders" -> reminders(domain)
+                "crm_analyze" -> {
+                    val target = a.str("target", max = 200) ?: throw IllegalArgumentException("target required")
+                    analysis(domain.analyzeContact(target))
+                }
                 "crm_complete_reminder" -> {
                     val c = domain.completeReminder(a.str("target", max = 200) ?: throw IllegalArgumentException("target required"))
                     contact(c)
@@ -185,6 +189,39 @@ private class WemikaWechatTool : AgentTool {
         val reminders = domain.listReminders()
         put("due", JsonArray(reminders.due.map(::reminderJson)))
         put("upcoming", JsonArray(reminders.upcoming.map(::reminderJson)))
+    }
+
+    private fun analysis(result: WemikaAnalysis) = buildJsonObject {
+        put("ok", true)
+        put("personId", result.personId)
+        put("displayName", result.displayName)
+        put("messageCount", result.messageCount)
+        put("baseScore", result.baseScore)
+        put("compositeScore", result.compositeScore)
+        put("signalLevel", result.signalLevel)
+        put("interactionPattern", result.interactionPattern)
+        put("needinessPenalty", result.needinessPenalty)
+        put("inferredStage", result.inferredStage.wireValue)
+        put("dimensions15", JsonArray(result.dimensions15.map { metric -> buildJsonObject {
+            put("key", metric.key); put("label", metric.label); put("description", metric.description)
+            put("raw", metric.raw); put("normalized", metric.normalized); put("confidence", metric.confidence); put("sampleSize", metric.sampleSize)
+        } }))
+        put("salesSignals", buildJsonObject {
+            put("meetingCount", result.salesSignals.meetingCount)
+            put("dealStage", result.salesSignals.dealStage)
+            put("budgetKnown", result.salesSignals.budgetKnown)
+            put("decisionChain", result.salesSignals.decisionChain)
+            put("competition", result.salesSignals.competition)
+            put("urgency", result.salesSignals.urgency)
+            put("keywordHits", result.salesSignals.keywordHits)
+        })
+        put("formulas", buildJsonObject {
+            put("bq", result.formulas.bq); put("bsp", result.formulas.bsp); put("bws", result.formulas.bws); put("pv", result.formulas.pv)
+            put("expectedDealValue", result.formulas.expectedDealValue); put("action", result.formulas.action); put("actionReason", result.formulas.actionReason)
+        })
+        put("drafts", JsonArray(result.drafts.map { draft -> buildJsonObject {
+            put("rank", draft.rank); put("styleTag", draft.styleTag); put("content", draft.content); put("action", draft.action)
+        } }))
     }
 
     private fun contact(contact: WemikaContact) = buildJsonObject {
