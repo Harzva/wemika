@@ -21,6 +21,7 @@ import com.wangzan101.mika.core.cap.wemika.ProcessStatus
 import com.wangzan101.mika.core.agent.TaskState
 import com.wangzan101.mika.core.cap.wemika.WemikaClock
 import com.wangzan101.mika.core.cap.wemika.CrmStage
+import com.wangzan101.mika.core.mcp.McpWemikaTools
 import com.wangzan101.mika.core.mcp.WemikaBridgePort
 import com.wangzan101.mika.core.mcp.WemikaEventHub
 import com.wangzan101.mika.core.proactive.NoticeRecord
@@ -38,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,12 +63,18 @@ class WemikaRuntime(filesDir: File) {
 
     private val store = JsonWemikaStore(File(filesDir, "wemika/crm-state.json"))
     val eventHub = WemikaEventHub()
-    private data class CallbackConfig(val url: String, val token: String?)
+    private data class CallbackConfig(val url: String, val token: String?) {
+        override fun toString(): String =
+            "CallbackConfig(url=$url, token=${if (token.isNullOrEmpty()) "none" else "<redacted>"})"
+    }
     @Volatile private var callbackConfig: CallbackConfig? = null
     private val feedbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val callbackHttp by lazy {
         OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(McpWemikaTools.privateCallbackDns(Dns.SYSTEM))
             .connectTimeout(5, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
@@ -324,7 +332,12 @@ class WemikaRuntime(filesDir: File) {
             eventHub.poll(sinceSeq, limit, waitSeconds)
 
         override fun setCallback(url: String?, token: String?): JsonObject {
-            callbackConfig = url?.let { CallbackConfig(it, token) }
+            val cleanUrl = url?.trim()?.takeIf(String::isNotEmpty)
+            val cleanToken = token?.trim()?.takeIf(String::isNotEmpty)
+            if (cleanUrl != null && !McpWemikaTools.isAllowedPrivateCallbackUrl(cleanUrl)) {
+                throw IllegalArgumentException("Callback URL must use http(s) on loopback or a private network host.")
+            }
+            callbackConfig = cleanUrl?.let { CallbackConfig(it, cleanToken) }
             return buildJsonObject {
                 put("ok", true)
                 put("configured", callbackConfig != null)
@@ -370,7 +383,7 @@ class WemikaRuntime(filesDir: File) {
                 val reqBuilder = Request.Builder()
                     .url(cb.url)
                     .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                cb.token?.let { reqBuilder.header("Authorization", "Bearer $it") }
+                cb.token?.takeIf(String::isNotBlank)?.let { reqBuilder.header("Authorization", "Bearer $it") }
                 callbackHttp.newCall(reqBuilder.build()).execute().use { /* best-effort push */ }
             }
         }

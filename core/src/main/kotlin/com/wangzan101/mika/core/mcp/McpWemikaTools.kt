@@ -1,5 +1,7 @@
 package com.wangzan101.mika.core.mcp
 
+import java.net.InetAddress
+import java.net.UnknownHostException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -16,6 +18,8 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Thread-safe bounded event ring buffer for WeMika -> Bot Studio live sync.
@@ -300,19 +304,80 @@ class McpWemikaTools(private val port: WemikaBridgePort) {
         const val EVENTS_POLL = "wemika_events_poll"
         const val SET_CALLBACK = "wemika_set_callback"
 
-        fun isAllowedPrivateCallbackUrl(rawUrl: String): Boolean = runCatching {
-            val uri = java.net.URI(rawUrl)
-            val scheme = uri.scheme?.lowercase() ?: return false
-            if (scheme != "http" && scheme != "https") return false
-            val host = uri.host?.lowercase() ?: return false
-            if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
-            val addr = java.net.InetAddress.getByName(host)
-            addr.isLoopbackAddress || addr.isSiteLocalAddress || isTailscaleCgnat(addr)
+        fun isAllowedPrivateCallbackAddress(addr: InetAddress): Boolean {
+            if (addr.isAnyLocalAddress || addr.isMulticastAddress || addr.isLinkLocalAddress) return false
+            val raw = addr.address
+            val ipv4 = when {
+                raw.size == 4 -> raw
+                raw.size == 16 && isIpv4MappedIpv6(raw) -> raw.copyOfRange(12, 16)
+                else -> null
+            }
+            if (ipv4 != null) {
+                return isAllowedPrivateIpv4(ipv4)
+            }
+            if (raw.size == 16) {
+                if (addr.isLoopbackAddress) return true
+                // IPv6 Unique Local Address (fc00::/7, including Tailscale fd7a:115c:a1e0::/48)
+                val b0 = raw[0].toInt() and 0xFF
+                return (b0 and 0xFE) == 0xFC
+            }
+            return false
+        }
+
+        fun isAllowedPrivateCallbackUrl(
+            rawUrl: String,
+            resolve: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+        ): Boolean = runCatching {
+            val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return false
+            if (parsed.scheme != "http" && parsed.scheme != "https") return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+            val host = parsed.host
+            if (host.isEmpty()) return false
+            val addresses = resolve(host)
+            addresses.isNotEmpty() && addresses.all(::isAllowedPrivateCallbackAddress)
         }.getOrDefault(false)
 
-        private fun isTailscaleCgnat(addr: java.net.InetAddress): Boolean {
-            val bytes = addr.address
-            return bytes.size == 4 && (bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xFF) in 64..127
+        /**
+         * Connection-time OkHttp [Dns] guard that re-validates every resolved address
+         * against [isAllowedPrivateCallbackAddress], eliminating registration-to-connect
+         * DNS rebinding TOCTOU windows.
+         */
+        fun privateCallbackDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val addresses = delegate.lookup(hostname)
+                if (addresses.isEmpty()) {
+                    throw UnknownHostException("No addresses resolved for callback host: $hostname")
+                }
+                val disallowed = addresses.firstOrNull { !isAllowedPrivateCallbackAddress(it) }
+                if (disallowed != null) {
+                    throw UnknownHostException(
+                        "Blocked non-private callback host $hostname (${disallowed.hostAddress ?: "unknown"})",
+                    )
+                }
+                return addresses
+            }
+        }
+
+        private fun isIpv4MappedIpv6(bytes: ByteArray): Boolean {
+            if (bytes.size != 16) return false
+            for (i in 0 until 10) {
+                if (bytes[i].toInt() != 0) return false
+            }
+            return (bytes[10].toInt() and 0xFF) == 0xFF && (bytes[11].toInt() and 0xFF) == 0xFF
+        }
+
+        private fun isAllowedPrivateIpv4(bytes: ByteArray): Boolean {
+            if (bytes.size != 4) return false
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            return when {
+                b0 == 127 -> true                     // 127.0.0.0/8 loopback
+                b0 == 10 -> true                      // 10.0.0.0/8 RFC 1918
+                b0 == 172 && b1 in 16..31 -> true     // 172.16.0.0/12 RFC 1918
+                b0 == 192 && b1 == 168 -> true        // 192.168.0.0/16 RFC 1918
+                b0 == 100 && b1 in 64..127 -> true    // 100.64.0.0/10 Tailscale / CGNAT
+                else -> false
+            }
         }
 
         private fun schema(required: List<String>, props: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = buildJsonObject {
