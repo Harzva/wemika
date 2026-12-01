@@ -106,7 +106,7 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
     val resources = ResourceScheduler()
     val detailedTraces by lazy { DetailedTraces(this) }
 
-    val remoteTasks by lazy { RemoteTaskHub(this) }
+    val remoteTasks by lazy { RemoteTaskHub(this, onTaskEnded = { task, end -> wemika.onRemoteTaskEnded(task, end) }) }
     internal fun workflowInterrupted(attemptId: String) {
         scope.launch(Dispatchers.IO) { workflows.complete(attemptId, false, "", "interrupted") }
     }

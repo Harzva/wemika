@@ -18,17 +18,30 @@ import com.wangzan101.mika.core.cap.wemika.WemikaReplyGenerator
 import com.wangzan101.mika.core.cap.wemika.WemikaContact
 import com.wangzan101.mika.core.cap.wemika.IncomingMessage
 import com.wangzan101.mika.core.cap.wemika.ProcessStatus
+import com.wangzan101.mika.core.agent.TaskState
 import com.wangzan101.mika.core.cap.wemika.WemikaClock
 import com.wangzan101.mika.core.cap.wemika.CrmStage
 import com.wangzan101.mika.core.mcp.WemikaBridgePort
 import com.wangzan101.mika.core.mcp.WemikaEventHub
 import com.wangzan101.mika.core.proactive.NoticeRecord
+import com.wangzan101.mika.core.remote.RemoteStatus
+import com.wangzan101.mika.core.remote.RemoteTask
 import com.wangzan101.mika.settings.FeatureFlags
 import com.wangzan101.mika.settings.MikaPause
 import com.wangzan101.mika.settings.Prerequisites
 import com.wangzan101.mika.task.TaskService
+import java.net.Proxy
 import java.time.Instant
 import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -48,6 +61,17 @@ class WemikaRuntime(filesDir: File) {
 
     private val store = JsonWemikaStore(File(filesDir, "wemika/crm-state.json"))
     val eventHub = WemikaEventHub()
+    private data class CallbackConfig(val url: String, val token: String?)
+    @Volatile private var callbackConfig: CallbackConfig? = null
+    private val feedbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val callbackHttp by lazy {
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
     internal val moments by lazy {
         WemikaMomentsRuntime(filesDir) { contact, review ->
             eventHub.append(
@@ -298,6 +322,58 @@ class WemikaRuntime(filesDir: File) {
 
         override suspend fun pollEvents(sinceSeq: Long, limit: Int, waitSeconds: Int): JsonObject =
             eventHub.poll(sinceSeq, limit, waitSeconds)
+
+        override fun setCallback(url: String?, token: String?): JsonObject {
+            callbackConfig = url?.let { CallbackConfig(it, token) }
+            return buildJsonObject {
+                put("ok", true)
+                put("configured", callbackConfig != null)
+                callbackConfig?.let { put("url", it.url) }
+            }
+        }
+    }
+
+    /** Push closed-loop task completion feedback into both eventHub and any registered Bot Studio callback URL. */
+    fun onRemoteTaskEnded(task: RemoteTask, end: TaskState.Terminal) {
+        val status = RemoteStatus.of(end)
+        val answer = (end as? TaskState.Succeeded)?.answer
+        val verified = (end as? TaskState.Succeeded)?.let { if (it.reviewed) it.verified else null }
+        val reason = (end as? TaskState.Failed)?.reason
+        val failureKind = (end as? TaskState.Failed)?.kind?.name?.lowercase()
+        eventHub.append(
+            type = "task_feedback",
+            target = task.id,
+            payload = buildMap {
+                put("task_id", task.id)
+                put("status", status)
+                if (task.conversation.isNotBlank()) put("conversation", task.conversation)
+                if (task.goal.isNotBlank()) put("goal", task.goal.take(240))
+                if (!answer.isNullOrBlank()) put("answer", answer.take(480))
+                if (!reason.isNullOrBlank()) put("reason", reason.take(300))
+            },
+        )
+        val cb = callbackConfig ?: return
+        val bodyJson = buildJsonObject {
+            put("event", "task_feedback")
+            put("task_id", task.id)
+            put("status", status)
+            put("goal", task.goal)
+            put("conversation", task.conversation)
+            put("ts_ms", System.currentTimeMillis())
+            if (answer != null) put("answer", answer)
+            if (verified != null) put("verified", verified)
+            if (reason != null) put("reason", reason)
+            if (failureKind != null) put("failure_kind", failureKind)
+        }.toString()
+        feedbackScope.launch {
+            runCatching {
+                val reqBuilder = Request.Builder()
+                    .url(cb.url)
+                    .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                cb.token?.let { reqBuilder.header("Authorization", "Bearer $it") }
+                callbackHttp.newCall(reqBuilder.build()).execute().use { /* best-effort push */ }
+            }
+        }
     }
 
     /** Start one draft-only customer-service task for an enrolled contact. */

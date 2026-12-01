@@ -123,4 +123,12 @@ class McpWemikaToolsTest {
         val out = tools.call(McpWemikaTools.STATUS, buildJsonObject {})
         assertEquals("wemika", out["flavor"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun setCallbackAllowsLoopbackAndPrivateHostsAndRejectsPublicUrls() = runBlocking {
+        assertTrue(McpWemikaTools.isAllowedPrivateCallbackUrl("http://127.0.0.1:41234/v1/mika/callback"))
+        assertTrue(McpWemikaTools.isAllowedPrivateCallbackUrl("http://100.64.1.2:41234/v1/mika/callback"))
+        assertTrue(!McpWemikaTools.isAllowedPrivateCallbackUrl("https://8.8.8.8/hook"))
+        assertTrue(!McpWemikaTools.isAllowedPrivateCallbackUrl("ftp://127.0.0.1/hook"))
+    }
 }

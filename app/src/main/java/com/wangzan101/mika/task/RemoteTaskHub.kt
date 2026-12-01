@@ -37,6 +37,7 @@ class RemoteTaskHub(
     private val clock: () -> Long = System::currentTimeMillis,
     /** 用户暂停了 Mika:查过重发之后、记回执之前拒([refuseRemote])。 */
     private val pause: PauseFlag = MikaPause.get(context),
+    private val onTaskEnded: (task: RemoteTask, end: TaskState.Terminal) -> Unit = { _, _ -> },
 ) : McpTaskHost, RemoteTasks, RemoteRunIndex {
     private val receipts by lazy { RemoteTaskReceipts(context) }
     internal fun migrateUsbOwner(previousOwner: String) = receipts.migrateUsbOwner(previousOwner)
@@ -229,6 +230,10 @@ class RemoteTaskHub(
             Log.e(TAG, "Could not commit remote task result", e)
         }
         buses.remove(RunId(id))?.event(RunEvent.State(clock(), "mcp_task_ended", end::class.simpleName.orEmpty()))
+        val snapshot = runCatching { receipts.find(id) }.getOrNull()
+            ?: RemoteTask(id = id, goal = "", conversation = "", createdAtMs = clock(), state = end, runId = runId)
+        runCatching { onTaskEnded(snapshot.copy(state = end), end) }
+            .onFailure { Log.w(TAG, "onTaskEnded feedback hook failed", it) }
     }
 
     internal companion object {

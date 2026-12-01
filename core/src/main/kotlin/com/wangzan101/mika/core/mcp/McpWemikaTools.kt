@@ -120,6 +120,9 @@ interface WemikaBridgePort {
     fun crmControl(action: String, target: String?, reason: String?, followUp: String?): JsonObject
     fun momentsReview(contact: String?): JsonObject
     suspend fun pollEvents(sinceSeq: Long, limit: Int, waitSeconds: Int): JsonObject
+    fun setCallback(url: String?, token: String?): JsonObject = buildJsonObject {
+        put("ok", false); put("error", "callback_unsupported")
+    }
 }
 
 /** WeMika structured MCP tools for direct Bot Studio <-> phone CRM/WeChat/event linkage. */
@@ -180,13 +183,22 @@ class McpWemikaTools(private val port: WemikaBridgePort) {
         ),
         McpTaskTools.Tool(
             EVENTS_POLL,
-            "Poll or long-poll WeMika live events (CRM updates, WeChat drafts, takeover alerts, Moments archives) since a sequence cursor.",
+            "Poll or long-poll WeMika live events (CRM updates, WeChat drafts, takeover alerts, Moments archives, task feedback) since a sequence cursor.",
             schema(required = emptyList()) {
                 putJsonObject("since_seq") { put("type", "integer"); put("minimum", 0) }
                 putJsonObject("limit") { put("type", "integer"); put("minimum", 1); put("maximum", 100) }
                 putJsonObject("wait_s") { put("type", "integer"); put("minimum", 0); put("maximum", WemikaEventHub.MAX_WAIT_S) }
             },
             readOnly = true,
+        ),
+        McpTaskTools.Tool(
+            SET_CALLBACK,
+            "Register or clear a loopback/private-network Bot Studio callback URL so WeMika pushes task completion feedback immediately when tasks finish.",
+            schema(required = emptyList()) {
+                putJsonObject("url") { put("type", "string"); put("description", "Loopback or private-network HTTP(S) callback URL; omit or empty to clear.") }
+                putJsonObject("token") { put("type", "string"); put("description", "Optional Bearer token sent in Authorization header.") }
+            },
+            readOnly = false,
         ),
     )
 
@@ -228,6 +240,14 @@ class McpWemikaTools(private val port: WemikaBridgePort) {
                 limit = optInt(args, "limit") ?: 30,
                 waitSeconds = optInt(args, "wait_s") ?: 0,
             )
+            SET_CALLBACK -> {
+                val url = optString(args, "url")?.trim()?.takeIf(String::isNotEmpty)
+                val token = optString(args, "token")?.trim()?.takeIf(String::isNotEmpty)
+                if (url != null && !isAllowedPrivateCallbackUrl(url)) {
+                    throw McpTaskTools.ToolError("Callback URL must use http(s) on loopback or a private network host.")
+                }
+                port.setCallback(url, token)
+            }
             else -> throw McpTaskTools.ToolError("Unknown tool: $name")
         }
     } catch (e: McpTaskTools.ToolError) {
@@ -278,6 +298,22 @@ class McpWemikaTools(private val port: WemikaBridgePort) {
         const val CRM_CONTROL = "wemika_crm_control"
         const val MOMENTS_REVIEW = "wemika_moments_review"
         const val EVENTS_POLL = "wemika_events_poll"
+        const val SET_CALLBACK = "wemika_set_callback"
+
+        fun isAllowedPrivateCallbackUrl(rawUrl: String): Boolean = runCatching {
+            val uri = java.net.URI(rawUrl)
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
+            val addr = java.net.InetAddress.getByName(host)
+            addr.isLoopbackAddress || addr.isSiteLocalAddress || isTailscaleCgnat(addr)
+        }.getOrDefault(false)
+
+        private fun isTailscaleCgnat(addr: java.net.InetAddress): Boolean {
+            val bytes = addr.address
+            return bytes.size == 4 && (bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xFF) in 64..127
+        }
 
         private fun schema(required: List<String>, props: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = buildJsonObject {
             put("type", "object")
