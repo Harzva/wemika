@@ -160,16 +160,46 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
             com.wangzan101.mika.settings.KeystoreKeyCipher("mika-mcp-token"),
             defaultPort = BuildConfig.DEFAULT_MCP_PORT,
         )
+        val usbSettings = com.wangzan101.mika.settings.McpUsbSettings(
+            settingsDir,
+            bootId = { android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.BOOT_COUNT) ?: "null" },
+            infoFile = { getExternalFilesDir(null)?.let { java.io.File(it, com.wangzan101.mika.core.mcp.McpUsb.INFO_FILE) } },
+            migrateTaskOwner = remoteTasks::migrateUsbOwner,
+        )
+        val relaySettings = com.wangzan101.mika.settings.RelaySettings(
+            settingsDir,
+            com.wangzan101.mika.settings.KeystoreKeyCipher("mika-remote-relay"),
+        )
         val history = com.wangzan101.mika.task.PhoneHistory(conversations, com.wangzan101.mika.record.RunStore(this), detailedTraces.store,
             allowed = { settings.historyEnabled.value }, live = { remoteTasks.list(100) })
-        com.wangzan101.mika.mcp.McpRuntime(this, settings,
-            com.wangzan101.mika.settings.McpUsbSettings(settingsDir,
-                bootId = { android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.BOOT_COUNT) ?: "null" },
-                infoFile = { getExternalFilesDir(null)?.let { java.io.File(it, com.wangzan101.mika.core.mcp.McpUsb.INFO_FILE) } },
-                migrateTaskOwner = remoteTasks::migrateUsbOwner),
-            remoteTasks, deviceAccess,
-            com.wangzan101.mika.settings.RelaySettings(settingsDir, com.wangzan101.mika.settings.KeystoreKeyCipher("mika-remote-relay")),
-            history, callPort, remoteCompanion, wemika.bridgePort(packageName))
+        val runtimeRef = java.util.concurrent.atomic.AtomicReference<com.wangzan101.mika.mcp.McpRuntime?>(null)
+        val bridge = wemika.bridgePort(packageName) {
+            val port = settings.port
+            val lanAddresses = com.wangzan101.mika.mcp.McpRuntime.addresses()
+            val relayConfig = relaySettings.config.value
+            val lowRam = getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+            val parallelMaxSeats = runCatching {
+                com.wangzan101.mika.task.ParallelCapability.detect(
+                    android.os.Build.VERSION.SDK_INT,
+                    lowRam,
+                    FeatureFlags.get(this).parallelMax(),
+                ).max
+            }.getOrElse { 1 }
+            com.wangzan101.mika.core.mcp.WemikaNodeMetadata(
+                lanEnabled = settings.enabled.value,
+                usbEnabled = usbSettings.enabled.value,
+                mcpPort = port,
+                lanAddresses = lanAddresses,
+                lanUrls = lanAddresses.map { com.wangzan101.mika.mcp.McpRuntime.url(it, port) },
+                relayPaired = relayConfig.paired,
+                relayEnabled = relayConfig.enabled,
+                relayState = (runtimeRef.get()?.relayState?.value ?: com.wangzan101.mika.core.remote.RelayState.Off).name.lowercase(),
+                parallelMaxSeats = parallelMaxSeats,
+                taskCapacity = com.wangzan101.mika.task.TaskCapacity.max(lowRam),
+            )
+        }
+        com.wangzan101.mika.mcp.McpRuntime(this, settings, usbSettings, remoteTasks, deviceAccess,
+            relaySettings, history, callPort, remoteCompanion, bridge).also { runtimeRef.set(it) }
     }
     val childRuns by lazy { FileChildRunStore(java.io.File(filesDir, "children-v3.json")) }
 

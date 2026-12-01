@@ -24,6 +24,8 @@ import com.wangzan101.mika.core.cap.wemika.CrmStage
 import com.wangzan101.mika.core.mcp.McpWemikaTools
 import com.wangzan101.mika.core.mcp.WemikaBridgePort
 import com.wangzan101.mika.core.mcp.WemikaEventHub
+import com.wangzan101.mika.core.mcp.WemikaNodeMetadata
+import com.wangzan101.mika.core.mcp.WemikaStatusSnapshot
 import com.wangzan101.mika.core.proactive.NoticeRecord
 import com.wangzan101.mika.core.remote.RemoteStatus
 import com.wangzan101.mika.core.remote.RemoteTask
@@ -130,23 +132,38 @@ class WemikaRuntime(filesDir: File) {
     )
 
     /** Expose WeMika CRM, Moments archive, and live event feed over MCP for Bot Studio. */
-    fun bridgePort(packageName: String): WemikaBridgePort = object : WemikaBridgePort {
-        override fun status(): JsonObject {
+    fun bridgePort(
+        packageName: String,
+        nodeMetadata: () -> WemikaNodeMetadata = { WemikaNodeMetadata() },
+    ): WemikaBridgePort = object : WemikaBridgePort {
+        override fun statusSnapshot(): WemikaStatusSnapshot {
             val contacts = domain.allContacts()
             val archived = moments.archivedContacts()
-            return buildJsonObject {
-                put("ok", true)
-                put("flavor", "wemika")
-                put("package_name", packageName)
-                put("sdk_int", Build.VERSION.SDK_INT)
-                put("supports_native_virtual_display", supportsNativeScreen)
-                put("polling_status", WemikaPollingService.status.value.name.lowercase())
-                put("crm_contact_count", contacts.size)
-                put("auto_reply_enabled_count", contacts.count { it.policy.autoReplyEnabled })
-                put("moments_archive_contacts", archived.size)
-                put("latest_event_seq", eventHub.latestSeq())
-            }
+            val node = nodeMetadata()
+            return WemikaStatusSnapshot(
+                flavor = "wemika",
+                packageName = packageName,
+                sdkInt = Build.VERSION.SDK_INT,
+                supportsNativeVirtualDisplay = supportsNativeScreen,
+                pollingStatus = WemikaPollingService.status.value.name.lowercase(),
+                crmContactCount = contacts.size,
+                autoReplyEnabledCount = contacts.count { it.policy.autoReplyEnabled },
+                momentsArchiveContacts = archived.size,
+                latestEventSeq = eventHub.latestSeq(),
+                lanEnabled = node.lanEnabled,
+                usbEnabled = node.usbEnabled,
+                mcpPort = node.mcpPort,
+                lanAddresses = node.lanAddresses,
+                lanUrls = node.lanUrls,
+                relayPaired = node.relayPaired,
+                relayEnabled = node.relayEnabled,
+                relayState = node.relayState,
+                parallelMaxSeats = node.parallelMaxSeats,
+                taskCapacity = node.taskCapacity,
+            )
         }
+
+        override fun status(): JsonObject = statusSnapshot().toJson()
 
         override fun crmSummary(query: String?, limit: Int, includeAnalysis: Boolean): JsonObject {
             val bounded = limit.coerceIn(1, 100)

@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -132,6 +133,99 @@ class McpWemikaToolsTest {
         val tools = McpTaskTools(RemoteTaskService(FakeRemoteTasks()), wemika = bridge)
         val out = tools.call(McpWemikaTools.STATUS, buildJsonObject {})
         assertEquals("wemika", out["flavor"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun wemikaStatusSnapshotSerializesNodeCapabilitiesWithoutSecrets() = runBlocking {
+        val snapshot = WemikaStatusSnapshot(
+            flavor = "wemika",
+            packageName = "com.botstudio.wemika",
+            sdkInt = 35,
+            supportsNativeVirtualDisplay = true,
+            pollingStatus = "running",
+            crmContactCount = 12,
+            autoReplyEnabledCount = 4,
+            momentsArchiveContacts = 3,
+            latestEventSeq = 27L,
+            lanEnabled = true,
+            usbEnabled = true,
+            mcpPort = 8766,
+            lanAddresses = listOf("192.168.31.110", "100.96.0.12"),
+            lanUrls = listOf("http://192.168.31.110:8766/mcp", "http://100.96.0.12:8766/mcp"),
+            relayPaired = true,
+            relayEnabled = false,
+            relayState = "off",
+            parallelMaxSeats = 2,
+            taskCapacity = 4,
+        )
+        val hub = WemikaEventHub()
+        val bridge = object : WemikaBridgePort {
+            override fun statusSnapshot(): WemikaStatusSnapshot = snapshot
+            override fun crmSummary(query: String?, limit: Int, includeAnalysis: Boolean) = buildJsonObject { put("ok", true) }
+            override fun crmEnroll(target: String, stage: String?, note: String?, followUp: String?, dealValue: Double?, alias: String?) = buildJsonObject { put("ok", true) }
+            override fun crmControl(action: String, target: String?, reason: String?, followUp: String?) = buildJsonObject { put("ok", true) }
+            override fun momentsReview(contact: String?) = buildJsonObject { put("ok", true) }
+            override suspend fun pollEvents(sinceSeq: Long, limit: Int, waitSeconds: Int) = hub.poll(sinceSeq, limit, waitSeconds)
+        }
+
+        val tools = McpTaskTools(RemoteTaskService(FakeRemoteTasks()), wemika = bridge)
+        val out = tools.call(McpWemikaTools.STATUS, buildJsonObject {})
+        assertTrue(out["ok"]!!.jsonPrimitive.boolean)
+        assertEquals("wemika", out["flavor"]!!.jsonPrimitive.content)
+        assertEquals("com.botstudio.wemika", out["package_name"]!!.jsonPrimitive.content)
+        assertEquals(35, out["sdk_int"]!!.jsonPrimitive.int)
+        assertTrue(out["supports_native_virtual_display"]!!.jsonPrimitive.boolean)
+        assertEquals("running", out["polling_status"]!!.jsonPrimitive.content)
+        assertEquals(12, out["crm_contact_count"]!!.jsonPrimitive.int)
+        assertEquals(4, out["auto_reply_enabled_count"]!!.jsonPrimitive.int)
+        assertEquals(3, out["moments_archive_contacts"]!!.jsonPrimitive.int)
+        assertEquals(27L, out["latest_event_seq"]!!.jsonPrimitive.long)
+        assertTrue(out["lan_enabled"]!!.jsonPrimitive.boolean)
+        assertTrue(out["usb_enabled"]!!.jsonPrimitive.boolean)
+        assertEquals(8766, out["mcp_port"]!!.jsonPrimitive.int)
+        assertEquals(
+            listOf("192.168.31.110", "100.96.0.12"),
+            out["lan_addresses"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("http://192.168.31.110:8766/mcp", "http://100.96.0.12:8766/mcp"),
+            out["lan_urls"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertTrue(out["relay_paired"]!!.jsonPrimitive.boolean)
+        assertFalse(out["relay_enabled"]!!.jsonPrimitive.boolean)
+        assertEquals("off", out["relay_state"]!!.jsonPrimitive.content)
+        assertEquals(2, out["parallel_max_seats"]!!.jsonPrimitive.int)
+        assertEquals(4, out["task_capacity"]!!.jsonPrimitive.int)
+
+        // Default status() delegates to statusSnapshot().toJson()
+        assertEquals(out, bridge.status())
+
+        // Read-only metadata must never contain secret/token/credential keys
+        val forbiddenKeyFragments = listOf("token", "secret", "password", "key", "auth", "credential")
+        out.keys.forEach { k ->
+            assertFalse("Unexpected secret-like key in wemika_status: $k", forbiddenKeyFragments.any { k.lowercase().contains(it) })
+        }
+
+        // Verify legacy Android 11 / Redmi single-seat snapshot values serialize cleanly too
+        val redmiJson = WemikaStatusSnapshot(
+            packageName = "com.botstudio.wemika",
+            sdkInt = 30,
+            supportsNativeVirtualDisplay = false,
+            lanEnabled = false,
+            usbEnabled = true,
+            mcpPort = 8766,
+            relayPaired = false,
+            relayEnabled = false,
+            relayState = "off",
+            parallelMaxSeats = 1,
+            taskCapacity = 4,
+        ).toJson()
+        assertFalse(redmiJson["lan_enabled"]!!.jsonPrimitive.boolean)
+        assertTrue(redmiJson["usb_enabled"]!!.jsonPrimitive.boolean)
+        assertEquals(1, redmiJson["parallel_max_seats"]!!.jsonPrimitive.int)
+        assertEquals(4, redmiJson["task_capacity"]!!.jsonPrimitive.int)
+        assertTrue(redmiJson["lan_addresses"]!!.jsonArray.isEmpty())
+        assertTrue(redmiJson["lan_urls"]!!.jsonArray.isEmpty())
     }
 
     private fun ipv4(a: Int, b: Int, c: Int, d: Int): InetAddress =

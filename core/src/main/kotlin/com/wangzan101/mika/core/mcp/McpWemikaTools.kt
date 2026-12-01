@@ -109,9 +109,79 @@ class WemikaEventHub(
     }
 }
 
+/**
+ * Read-only PhoneBot node network & concurrency metadata injected by the host app.
+ * Never holds tokens, keys, or credentials.
+ */
+data class WemikaNodeMetadata(
+    val lanEnabled: Boolean = false,
+    val usbEnabled: Boolean = false,
+    val mcpPort: Int = 0,
+    val lanAddresses: List<String> = emptyList(),
+    val lanUrls: List<String> = emptyList(),
+    val relayPaired: Boolean = false,
+    val relayEnabled: Boolean = false,
+    val relayState: String = "off",
+    val parallelMaxSeats: Int = 1,
+    val taskCapacity: Int = 1,
+)
+
+/**
+ * Read-only runtime and PhoneBot node capability snapshot returned by `wemika_status`.
+ * Contains strictly non-secret metadata — never tokens, passwords, or relay credentials.
+ */
+data class WemikaStatusSnapshot(
+    val flavor: String = "wemika",
+    val packageName: String = "",
+    val sdkInt: Int = 0,
+    val supportsNativeVirtualDisplay: Boolean = false,
+    val pollingStatus: String = "stopped",
+    val crmContactCount: Int = 0,
+    val autoReplyEnabledCount: Int = 0,
+    val momentsArchiveContacts: Int = 0,
+    val latestEventSeq: Long = 0L,
+    val lanEnabled: Boolean = false,
+    val usbEnabled: Boolean = false,
+    val mcpPort: Int = 0,
+    val lanAddresses: List<String> = emptyList(),
+    val lanUrls: List<String> = emptyList(),
+    val relayPaired: Boolean = false,
+    val relayEnabled: Boolean = false,
+    val relayState: String = "off",
+    val parallelMaxSeats: Int = 1,
+    val taskCapacity: Int = 1,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("ok", true)
+        put("flavor", flavor)
+        put("package_name", packageName)
+        put("sdk_int", sdkInt)
+        put("supports_native_virtual_display", supportsNativeVirtualDisplay)
+        put("polling_status", pollingStatus)
+        put("crm_contact_count", crmContactCount)
+        put("auto_reply_enabled_count", autoReplyEnabledCount)
+        put("moments_archive_contacts", momentsArchiveContacts)
+        put("latest_event_seq", latestEventSeq)
+        put("lan_enabled", lanEnabled)
+        put("usb_enabled", usbEnabled)
+        put("mcp_port", mcpPort)
+        putJsonArray("lan_addresses") { lanAddresses.forEach { add(it) } }
+        putJsonArray("lan_urls") { lanUrls.forEach { add(it) } }
+        put("relay_paired", relayPaired)
+        put("relay_enabled", relayEnabled)
+        put("relay_state", relayState)
+        put("parallel_max_seats", parallelMaxSeats)
+        put("task_capacity", taskCapacity)
+    }
+}
+
 /** Platform-neutral bridge port injected by WeMika app into MCP. */
 interface WemikaBridgePort {
-    fun status(): JsonObject
+    fun statusSnapshot(): WemikaStatusSnapshot? = null
+    fun status(): JsonObject = statusSnapshot()?.toJson() ?: buildJsonObject {
+        put("ok", true)
+        put("flavor", "wemika")
+    }
     fun crmSummary(query: String?, limit: Int, includeAnalysis: Boolean): JsonObject
     fun crmEnroll(
         target: String,
@@ -134,7 +204,7 @@ class McpWemikaTools(private val port: WemikaBridgePort) {
     val tools: List<McpTaskTools.Tool> = listOf(
         McpTaskTools.Tool(
             STATUS,
-            "Read WeMika phone runtime diagnostics: package name, CRM counts, polling status, Moments archive contacts, and event cursor.",
+            "Read WeMika phone runtime diagnostics and PhoneBot node capabilities: package name, LAN/USB/relay network state, reachable LAN URLs, virtual display seat concurrency, task capacity, CRM counts, polling status, Moments archive contacts, and event cursor.",
             schema(required = emptyList()) {},
             readOnly = true,
         ),
@@ -210,7 +280,7 @@ class McpWemikaTools(private val port: WemikaBridgePort) {
 
     suspend fun call(name: String, args: JsonObject): JsonObject = try {
         when (name) {
-            STATUS -> port.status()
+            STATUS -> port.statusSnapshot()?.toJson() ?: port.status()
             CRM_SUMMARY -> port.crmSummary(
                 query = optString(args, "query"),
                 limit = optInt(args, "limit") ?: 30,

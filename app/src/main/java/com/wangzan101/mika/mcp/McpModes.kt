@@ -14,6 +14,10 @@ object McpModes {
     const val ACTION_USB_ON = "com.wangzan101.mika.mcp.USB_ON"
     /** 电脑经 adb 关掉 USB 方式。 */
     const val ACTION_USB_OFF = "com.wangzan101.mika.mcp.USB_OFF"
+    /** 电脑经 adb 打开局域网方式(`am start-foreground-service -a`)。 */
+    const val ACTION_LAN_ON = "com.wangzan101.mika.mcp.LAN_ON"
+    /** 电脑经 adb 关掉局域网方式。 */
+    const val ACTION_LAN_OFF = "com.wangzan101.mika.mcp.LAN_OFF"
     /** 通知上的「关闭」:本地监听和远程通道都关。 */
     const val ACTION_TURN_OFF = "com.wangzan101.mika.mcp.TURN_OFF"
 
@@ -30,6 +34,8 @@ object McpModes {
         when (action) {
             ACTION_USB_ON -> usb.enable()
             ACTION_USB_OFF -> usb.disable()
+            ACTION_LAN_ON -> network.setEnabled(true)
+            ACTION_LAN_OFF -> network.setEnabled(false)
             ACTION_TURN_OFF -> {
                 try { network.setEnabled(false) }
                 finally { try { usb.disable() } finally { relay?.setEnabled(false) } }
