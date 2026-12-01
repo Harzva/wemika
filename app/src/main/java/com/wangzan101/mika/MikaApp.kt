@@ -155,7 +155,11 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
      */
     val mcp by lazy {
         val settingsDir = java.io.File(filesDir, "settings")
-        val settings = com.wangzan101.mika.settings.McpSettings(settingsDir, com.wangzan101.mika.settings.KeystoreKeyCipher("mika-mcp-token"))
+        val settings = com.wangzan101.mika.settings.McpSettings(
+            settingsDir,
+            com.wangzan101.mika.settings.KeystoreKeyCipher("mika-mcp-token"),
+            defaultPort = BuildConfig.DEFAULT_MCP_PORT,
+        )
         val history = com.wangzan101.mika.task.PhoneHistory(conversations, com.wangzan101.mika.record.RunStore(this), detailedTraces.store,
             allowed = { settings.historyEnabled.value }, live = { remoteTasks.list(100) })
         com.wangzan101.mika.mcp.McpRuntime(this, settings,
@@ -165,7 +169,7 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
                 migrateTaskOwner = remoteTasks::migrateUsbOwner),
             remoteTasks, deviceAccess,
             com.wangzan101.mika.settings.RelaySettings(settingsDir, com.wangzan101.mika.settings.KeystoreKeyCipher("mika-remote-relay")),
-            history, callPort, remoteCompanion)
+            history, callPort, remoteCompanion, wemika.bridgePort(packageName))
     }
     val childRuns by lazy { FileChildRunStore(java.io.File(filesDir, "children-v3.json")) }
 

@@ -19,13 +19,15 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.wangzan101.mika"
+        val coexist = providers.gradleProperty("botStudioCoexist").isPresent
+        applicationId = if (coexist) "com.botstudio.wemika" else "com.wangzan101.mika"
         minSdk = 29
         targetSdk = 35
         versionCode = 53
         versionName = "0.1.52"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
+        buildConfigField("int", "DEFAULT_MCP_PORT", if (coexist) "8766" else "8765")
         // 关于页版本号后的 Beta 标记;出正式版时改成 false
         buildConfigField("boolean", "BETA", "true")
         buildConfigField("boolean", "ADB_LOGS", "false")

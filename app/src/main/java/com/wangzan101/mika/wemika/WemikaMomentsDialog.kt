@@ -39,7 +39,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-internal class WemikaMomentsRuntime(filesDir: File) {
+internal class WemikaMomentsRuntime(
+    filesDir: File,
+    private val onArchived: (contact: String, review: WemikaMomentsReview) -> Unit = { _, _ -> },
+) {
     private val archive = WemikaMomentsArchive(filesDir)
     private val mutable = MutableStateFlow(Result())
     val state = mutable.asStateFlow()
@@ -65,6 +68,7 @@ internal class WemikaMomentsRuntime(filesDir: File) {
                 delay(850)
                 val captured = captureWemikaMoments(app, contact, like)
                 val review = archive.save(contact, captured.posts)
+                onArchived(contact, review)
                 mutable.value = Result(contact, review = review, capture = captured)
                 Log.i(TAG, "pages=${captured.pages} coverage=${captured.coverage} like=${captured.likeOutcome} " +
                     "observed=${captured.posts.size} archived=${review.confirmedCount} " +
@@ -84,6 +88,10 @@ internal class WemikaMomentsRuntime(filesDir: File) {
     suspend fun review(contact: String) = kotlinx.coroutines.withContext(Dispatchers.IO) {
         if (!mutable.value.running) mutable.value = Result(contact, review = archive.review(contact))
     }
+
+    fun reviewSnapshot(contact: String): WemikaMomentsReview? = archive.review(contact)
+
+    fun archivedContacts(): List<String> = archive.listContacts()
 
     private companion object { const val TAG = "WeMikaMoments" }
 }

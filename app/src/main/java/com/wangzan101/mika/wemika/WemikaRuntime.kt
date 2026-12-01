@@ -19,6 +19,9 @@ import com.wangzan101.mika.core.cap.wemika.WemikaContact
 import com.wangzan101.mika.core.cap.wemika.IncomingMessage
 import com.wangzan101.mika.core.cap.wemika.ProcessStatus
 import com.wangzan101.mika.core.cap.wemika.WemikaClock
+import com.wangzan101.mika.core.cap.wemika.CrmStage
+import com.wangzan101.mika.core.mcp.WemikaBridgePort
+import com.wangzan101.mika.core.mcp.WemikaEventHub
 import com.wangzan101.mika.core.proactive.NoticeRecord
 import com.wangzan101.mika.settings.FeatureFlags
 import com.wangzan101.mika.settings.MikaPause
@@ -26,7 +29,14 @@ import com.wangzan101.mika.settings.Prerequisites
 import com.wangzan101.mika.task.TaskService
 import java.time.Instant
 import java.io.File
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 /** Process-level host for the first WeMika phone CRM slice. */
 class WemikaRuntime(filesDir: File) {
@@ -37,7 +47,20 @@ class WemikaRuntime(filesDir: File) {
     }
 
     private val store = JsonWemikaStore(File(filesDir, "wemika/crm-state.json"))
-    internal val moments by lazy { WemikaMomentsRuntime(filesDir) }
+    val eventHub = WemikaEventHub()
+    internal val moments by lazy {
+        WemikaMomentsRuntime(filesDir) { contact, review ->
+            eventHub.append(
+                type = "moments_archived",
+                target = contact,
+                payload = mapOf(
+                    "confirmedCount" to review.confirmedCount.toString(),
+                    "count7d" to review.count7d.toString(),
+                    "count30d" to review.count30d.toString(),
+                ),
+            )
+        }
+    }
     private val seenNotificationKeys = LinkedHashSet<NotificationIdentity>()
     private var lastStartMs: Long? = null
     private var pollCursor = 0
@@ -66,9 +89,216 @@ class WemikaRuntime(filesDir: File) {
         outbound = outbound,
         humanGuard = WemikaNoopAdapters.humanGuard,
         rateLimiter = WemikaNoopAdapters.rateLimiter,
-        events = WemikaNoopAdapters.eventSink,
+        events = object : com.wangzan101.mika.core.cap.wemika.WemikaEventSink {
+            override fun append(type: String, target: String, payload: Map<String, String>) {
+                eventHub.append(type, target, payload)
+            }
+        },
         clock = WemikaClock { Instant.now() },
     )
+
+    /** Expose WeMika CRM, Moments archive, and live event feed over MCP for Bot Studio. */
+    fun bridgePort(packageName: String): WemikaBridgePort = object : WemikaBridgePort {
+        override fun status(): JsonObject {
+            val contacts = domain.allContacts()
+            val archived = moments.archivedContacts()
+            return buildJsonObject {
+                put("ok", true)
+                put("flavor", "wemika")
+                put("package_name", packageName)
+                put("sdk_int", Build.VERSION.SDK_INT)
+                put("supports_native_virtual_display", supportsNativeScreen)
+                put("polling_status", WemikaPollingService.status.value.name.lowercase())
+                put("crm_contact_count", contacts.size)
+                put("auto_reply_enabled_count", contacts.count { it.policy.autoReplyEnabled })
+                put("moments_archive_contacts", archived.size)
+                put("latest_event_seq", eventHub.latestSeq())
+            }
+        }
+
+        override fun crmSummary(query: String?, limit: Int, includeAnalysis: Boolean): JsonObject {
+            val bounded = limit.coerceIn(1, 100)
+            val cleanQuery = query?.trim().orEmpty()
+            val contacts = if (cleanQuery.isNotEmpty()) {
+                domain.resolvePerson(cleanQuery)?.let(::listOf)
+                    ?: domain.allContacts().filter {
+                        it.displayName.contains(cleanQuery, ignoreCase = true) ||
+                            it.aliases.any { alias -> alias.contains(cleanQuery, ignoreCase = true) } ||
+                            it.note.contains(cleanQuery, ignoreCase = true)
+                    }
+            } else {
+                domain.allContacts()
+            }
+            val shown = contacts.take(bounded)
+            return buildJsonObject {
+                put("ok", true)
+                put("total", contacts.size)
+                put("returned", shown.size)
+                putJsonArray("contacts") {
+                    shown.forEach { c ->
+                        val checkpoint = domain.monitorState(c.displayName)
+                        val history = store.listForContact(c, limit = 5)
+                        add(buildJsonObject {
+                            put("person_id", c.personId)
+                            put("display_name", c.displayName)
+                            put("stage", c.stage.wireValue)
+                            put("note", c.note)
+                            put("deal_value", c.dealValue)
+                            put("auto_reply_enabled", c.policy.autoReplyEnabled)
+                            put("taken_over", checkpoint.takenOver)
+                            put("tags", JsonArray(c.tags.sorted().map(::JsonPrimitive)))
+                            put("aliases", JsonArray(c.aliases.sorted().map(::JsonPrimitive)))
+                            c.followUp?.let { put("follow_up_beijing", it.beijing) }
+                            checkpoint.pendingDraft?.let { put("pending_draft", it.replyText) }
+                            put("recent_message_count", history.size)
+                            history.lastOrNull()?.let { put("last_message_preview", it.text.take(160)) }
+                            if (includeAnalysis && shown.size <= 5) {
+                                runCatching { domain.analyzeContact(c.displayName) }.getOrNull()?.let { analysis ->
+                                    putJsonObject("analysis") {
+                                        put("dimension_count", analysis.dimensions15.size)
+                                        put("message_count", analysis.messageCount)
+                                        put("composite_score", analysis.compositeScore)
+                                        put("signal_level", analysis.signalLevel)
+                                        put("inferred_stage", analysis.inferredStage.wireValue)
+                                        put("urgency", analysis.salesSignals.urgency)
+                                        put("bq", analysis.formulas.bq)
+                                    }
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+
+        override fun crmEnroll(
+            target: String,
+            stage: String?,
+            note: String?,
+            followUp: String?,
+            dealValue: Double?,
+            alias: String?,
+        ): JsonObject {
+            val contact = domain.enrollContact(
+                target = target,
+                stage = stage?.takeIf(String::isNotBlank) ?: CrmStage.NEW_LEAD.wireValue,
+                note = note.orEmpty(),
+                followUp = followUp?.takeIf(String::isNotBlank),
+                dealValue = dealValue ?: 0.0,
+                alias = alias.orEmpty(),
+            )
+            return buildJsonObject {
+                put("ok", true)
+                put("person_id", contact.personId)
+                put("display_name", contact.displayName)
+                put("stage", contact.stage.wireValue)
+                put("note", contact.note)
+                put("deal_value", contact.dealValue)
+                contact.followUp?.let { put("follow_up_beijing", it.beijing) }
+                put("latest_event_seq", eventHub.latestSeq())
+            }
+        }
+
+        override fun crmControl(action: String, target: String?, reason: String?, followUp: String?): JsonObject {
+            val cleanTarget = target?.trim().orEmpty()
+            return when (action) {
+                "takeover" -> {
+                    require(cleanTarget.isNotEmpty()) { "target is required for takeover" }
+                    val cp = domain.takeover(cleanTarget, reason?.takeIf(String::isNotBlank) ?: "bot_studio_takeover")
+                    buildJsonObject {
+                        put("ok", true); put("action", action); put("target", cp.target)
+                        put("taken_over", cp.takenOver); put("latest_event_seq", eventHub.latestSeq())
+                    }
+                }
+                "resume" -> {
+                    require(cleanTarget.isNotEmpty()) { "target is required for resume" }
+                    val cp = domain.resume(cleanTarget)
+                    buildJsonObject {
+                        put("ok", true); put("action", action); put("target", cp.target)
+                        put("taken_over", cp.takenOver); put("latest_event_seq", eventHub.latestSeq())
+                    }
+                }
+                "list_reminders" -> {
+                    val summary = domain.listReminders()
+                    buildJsonObject {
+                        put("ok", true); put("action", action)
+                        put("due_count", summary.due.size)
+                        put("upcoming_count", summary.upcoming.size)
+                        putJsonArray("items") {
+                            (summary.due + summary.upcoming).forEach { r ->
+                                add(buildJsonObject {
+                                    put("display_name", r.contact.displayName)
+                                    put("stage", r.contact.stage.wireValue)
+                                    put("due", r.due)
+                                    put("overdue_minutes", r.overdueMinutes)
+                                    r.contact.followUp?.let { put("follow_up_beijing", it.beijing) }
+                                })
+                            }
+                        }
+                    }
+                }
+                "complete_reminder" -> {
+                    require(cleanTarget.isNotEmpty()) { "target is required for complete_reminder" }
+                    val c = domain.completeReminder(cleanTarget)
+                    buildJsonObject {
+                        put("ok", true); put("action", action); put("display_name", c.displayName)
+                        put("latest_event_seq", eventHub.latestSeq())
+                    }
+                }
+                "reschedule_reminder" -> {
+                    require(cleanTarget.isNotEmpty()) { "target is required for reschedule_reminder" }
+                    val cleanFollowUp = followUp?.trim().orEmpty()
+                    require(cleanFollowUp.isNotEmpty()) { "follow_up is required for reschedule_reminder" }
+                    val c = domain.rescheduleReminder(cleanTarget, cleanFollowUp)
+                    buildJsonObject {
+                        put("ok", true); put("action", action); put("display_name", c.displayName)
+                        c.followUp?.let { put("follow_up_beijing", it.beijing) }
+                        put("latest_event_seq", eventHub.latestSeq())
+                    }
+                }
+                else -> throw IllegalArgumentException("Unsupported action: $action")
+            }
+        }
+
+        override fun momentsReview(contact: String?): JsonObject {
+            val clean = contact?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                val contacts = moments.archivedContacts()
+                return buildJsonObject {
+                    put("ok", true)
+                    put("contacts", JsonArray(contacts.map(::JsonPrimitive)))
+                    put("count", contacts.size)
+                }
+            }
+            val review = moments.reviewSnapshot(clean)
+            return buildJsonObject {
+                put("ok", true)
+                put("contact", clean)
+                put("found", review != null)
+                if (review != null) {
+                    put("confirmed_count", review.confirmedCount)
+                    put("count_7d", review.count7d)
+                    put("count_30d", review.count30d)
+                    put("undated", review.undated)
+                    put("partial", review.partial)
+                    putJsonArray("posts") {
+                        review.posts.take(30).forEach { post ->
+                            add(buildJsonObject {
+                                put("title", post.title)
+                                put("kind", post.kind)
+                                post.date?.let { put("date", it) }
+                                post.publishedTime?.let { put("published_time", it) }
+                                post.liked?.let { put("liked", it) }
+                            })
+                        }
+                    }
+                }
+            }
+        }
+
+        override suspend fun pollEvents(sinceSeq: Long, limit: Int, waitSeconds: Int): JsonObject =
+            eventHub.poll(sinceSeq, limit, waitSeconds)
+    }
 
     /** Start one draft-only customer-service task for an enrolled contact. */
     @Synchronized

@@ -52,6 +52,7 @@ class McpRuntime(
     private val history: com.wangzan101.mika.core.remote.RemoteHistory? = null,
     calls: com.wangzan101.mika.core.calls.PhoneCallPort? = null,
     companion: com.wangzan101.mika.core.remote.RemoteCompanion? = null,
+    wemika: com.wangzan101.mika.core.mcp.WemikaBridgePort? = null,
 ) {
     private val _state = MutableStateFlow<McpServerState>(McpServerState.Off)
     val state: StateFlow<McpServerState> = _state.asStateFlow()
@@ -59,7 +60,7 @@ class McpRuntime(
     private var hostListen = McpModes.Listen.Off
     private val records: RunExportSource? = (tasks as? RemoteTaskHub)?.let { hub -> RemoteRunExport(hub) { RunStore(context) } }
     private val endpoints = RemoteEndpoints(tasks, BuildConfig.VERSION_NAME, device = device.access, history = history, records = records, calls = calls, companion = companion,
-        paused = com.wangzan101.mika.settings.MikaPause.get(context))
+        paused = com.wangzan101.mika.settings.MikaPause.get(context), wemika = wemika)
     private val relayAccess = RemoteAccess(token = { if (relaySettings.config.value.enabled) settings.token() else null })
     // 经网关来的请求要另开「允许经网关唤醒和解锁」才看得到屏幕能力;手机上的远程亮屏与解锁许可照样要开。
     private val relay = RelayClient(CoroutineScope(SupervisorJob() + Dispatchers.IO), { req ->

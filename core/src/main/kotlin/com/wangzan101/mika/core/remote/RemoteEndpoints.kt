@@ -3,6 +3,7 @@ package com.wangzan101.mika.core.remote
 import com.wangzan101.mika.core.device.DeviceAccess
 import com.wangzan101.mika.core.mcp.McpRpc
 import com.wangzan101.mika.core.mcp.McpTaskTools
+import com.wangzan101.mika.core.mcp.WemikaBridgePort
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.InetAddress
@@ -22,6 +23,7 @@ class RemoteEndpoints(
     private val companion: RemoteCompanion? = null,
     /** 用户暂停了 Mika:MCP 与 CLI 接口共用这一个标记([refuseRemote])。 */
     private val paused: com.wangzan101.mika.core.run.PauseFlag = com.wangzan101.mika.core.run.PauseFlag.Never,
+    private val wemika: WemikaBridgePort? = null,
 ) {
     private val companionApi = companion?.let(::CompanionApi)
     private val clients = LinkedHashMap<String, Long>()
@@ -34,7 +36,11 @@ class RemoteEndpoints(
         val owner = req.accessOwner ?: "relay"
         val scopedTasks = tasks.scope(owner)
         val service = RemoteTaskService(scopedTasks, records = records?.scope(owner), paused = paused)
-        val rpc = McpRpc(McpTaskTools(service, device.takeIf { deviceAccess }, calls.takeIf { deviceAccess }), serverVersion) { remote, name -> seen(remote, name) }
+        val rpc = McpRpc(
+            McpTaskTools(service, device.takeIf { deviceAccess }, calls.takeIf { deviceAccess }, wemika),
+            serverVersion,
+            serverTitle = if (wemika != null) "WeMika" else "Mika",
+        ) { remote, name -> seen(remote, name) }
         if (req.path == McpRpc.PATH) return rpc.handle(req)
         if (req.path == RemoteTaskApi.ROOT || req.path.startsWith("${RemoteTaskApi.ROOT}/")) {
             seen(req.remote, req.header("x-mika-client")?.take(64))

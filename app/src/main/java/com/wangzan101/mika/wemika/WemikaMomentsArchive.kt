@@ -8,6 +8,7 @@ import java.time.Clock
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.YearMonth
+import kotlin.math.abs
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -73,21 +74,24 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
         summarize(it, LocalDate.now(clock))
     }
 
+    @Synchronized
+    fun listContacts(): List<String> = read().contacts.keys.sorted()
+
     private fun read(): Archive = if (file.exists()) json.decodeFromString(Archive.serializer(), file.readText()) else Archive()
 
-    private fun summarize(posts: List<ArchivedPost>, today: LocalDate): WemikaMomentsReview {
+    private fun summarize(observations: List<ArchivedPost>, today: LocalDate): WemikaMomentsReview {
+        val posts = reconcileTimedVideos(observations)
         val completeRows = posts.filter { it.hasFullTitle }.groupBy(ArchivedPost::caption).values
             .flatMap(::reconcileTimes).groupBy { it.date to it.kind }
-        val datedMedia = posts.filter { it.publishedTime != null }.mapNotNull { post ->
-            post.mediaContext()?.let { it to post }
-        }.groupBy({ it.first }, { it.second })
+        val datedMedia = posts.filter { it.publishedTime != null && it.date != null && !it.mediaSource.isNullOrBlank() }
+            .groupBy { it.date to it.kind }
         val reconciled = linkedMapOf<Caption, MutableList<ArchivedPost>>()
         val ambiguous = mutableListOf<ArchivedPost>()
         for (post in posts) {
             val truncatedMatches = if (post.hasFullTitle) emptyList() else
                 completeRows[post.date to post.kind].orEmpty().filter { it.matchesTruncated(post) }
             val matching = truncatedMatches.ifEmpty {
-                post.mediaMatches(post.mediaContext()?.let(datedMedia::get).orEmpty())
+                post.mediaMatches(datedMedia[post.date to post.kind].orEmpty())
             }
             when (matching.size) {
                 0 -> reconciled.getOrPut(post.caption()) { mutableListOf() }.add(post)
@@ -113,6 +117,52 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
             confirmedCount = confirmed.size,
             countsByMonth = dates.groupingBy { YearMonth.from(it).toString() }.eachCount(),
         )
+    }
+
+    private fun reconcileTimedVideos(posts: List<ArchivedPost>): List<ArchivedPost> {
+        val (timed, other) = posts.partition { it.kind == "video" && it.date != null && it.publishedTime != null }
+        val rows = timed.groupBy { it.caption() to it.publishedTime }.values.map(::combineTimedVideoObservations)
+        val result = other.toMutableList()
+        for (bucket in rows.groupBy { it.date to it.publishedTime }.values) {
+            val matches = bucket.associateWith { post -> bucket.filter { it != post && post.matchesTimedVideo(it) } }
+            val pending = bucket.toMutableSet()
+            for (post in bucket) {
+                if (!pending.remove(post)) continue
+                val match = matches.getValue(post).singleOrNull()
+                if (match != null && matches.getValue(match).singleOrNull() == post) {
+                    pending.remove(match)
+                    result += combineTimedVideoObservations(listOf(post, match))
+                } else {
+                    result += post
+                }
+            }
+        }
+        return result
+    }
+
+    private fun combineTimedVideoObservations(rows: List<ArchivedPost>): ArchivedPost {
+        val preferred = rows.maxWith(compareBy<ArchivedPost> { it.hasFullTitle }.thenBy { it.title.length })
+        return preferred.copy(
+            liked = if (rows.any { it.liked == true }) true else preferred.liked ?: rows.firstNotNullOfOrNull { it.liked },
+            mediaSource = preferred.mediaSource ?: rows.firstNotNullOfOrNull { it.mediaSource },
+        )
+    }
+
+    private fun ArchivedPost.matchesTimedVideo(other: ArchivedPost): Boolean {
+        // Called only for video details with the same known date and minute.
+        val prefix = caption().text.replace(whitespace, "").codePoints().limit(TIMED_VIDEO_PREFIX_LENGTH).toArray()
+        if (prefix.size != TIMED_VIDEO_PREFIX_LENGTH.toInt() || !prefix.all { isHan(it) }) return false
+        val otherPrefix = other.caption().text.replace(whitespace, "").codePoints().limit(TIMED_VIDEO_PREFIX_LENGTH).toArray()
+        if (!prefix.contentEquals(otherPrefix)) return false
+        if (!mediaSource.isNullOrBlank() && mediaSource == other.mediaSource) return true
+
+        val source = mediaSource?.hanMediaName()
+        val otherSource = other.mediaSource?.hanMediaName()
+        return when {
+            mediaSource.isNullOrBlank() -> otherSource != null
+            other.mediaSource.isNullOrBlank() -> source != null
+            else -> source != null && otherSource != null && source.isNearMediaName(otherSource)
+        }
     }
 
     private fun reconcileClippedHeads(posts: List<ArchivedPost>): ClippedSummary {
@@ -194,13 +244,43 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
     }
 
     private fun ArchivedPost.mediaMatches(timed: List<ArchivedPost>): List<ArchivedPost> {
-        // The caller supplies posts from the same date, kind, and nonempty media account.
+        // The caller supplies posts with a known minute and media account from the same date and kind.
         // Keep exact-caption groups and exact posting times authoritative.
-        if (publishedTime != null || timed.isEmpty() || timed.any { it.caption() == caption() }) return emptyList()
+        val source = mediaSource ?: return emptyList()
+        if (publishedTime != null || timed.isEmpty()) return emptyList()
+        val exactSource = timed.filter { it.mediaSource == source }
+        if (exactSource.any { it.caption() == caption() }) return emptyList()
         val prefix = caption().text.filter(Char::isLetterOrDigit).take(MEDIA_PREFIX_LENGTH)
         if (prefix.length < MEDIA_PREFIX_LENGTH) return emptyList()
-        return timed.filter { it.caption().text.filter(Char::isLetterOrDigit).startsWith(prefix) }
+        val captionMatches = timed.filter { it.caption().text.filter(Char::isLetterOrDigit).startsWith(prefix) }
+        val exact = captionMatches.filter { it.mediaSource == source }.distinctBy { it.caption() to it.publishedTime }
+        if (exact.isNotEmpty() || hasFullTitle || kind != "video") return exact
+
+        val hanSource = source.hanMediaName() ?: return emptyList()
+        return captionMatches.filter { candidate ->
+            candidate.mediaSource?.hanMediaName()?.let { hanSource.isNearMediaName(it) } == true
+        }
             .distinctBy { it.caption() to it.publishedTime }
+    }
+
+    private fun String.hanMediaName(): IntArray? = replace(whitespace, "").replaceFirst(ocrAsciiPrefix, "")
+        .codePoints().toArray().takeIf { name ->
+            name.size >= MIN_HAN_MEDIA_LENGTH && name.all { isHan(it) }
+        }
+
+    private fun IntArray.isNearMediaName(other: IntArray): Boolean {
+        if (abs(size - other.size) > MAX_MEDIA_EDITS) return false
+        var previous = IntArray(other.size + 1) { it }
+        for (i in indices) {
+            val current = IntArray(other.size + 1)
+            current[0] = i + 1
+            for (j in other.indices) {
+                val substitution = if (this[i] == other[j]) 0 else 1
+                current[j + 1] = minOf(current[j] + 1, previous[j + 1] + 1, previous[j] + substitution)
+            }
+            previous = current
+        }
+        return previous.last() <= MAX_MEDIA_EDITS
     }
 
     private fun confirmedDate(value: String?, today: LocalDate): LocalDate? = value?.let {
@@ -213,7 +293,6 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
 
     private data class Caption(val date: String?, val kind: String, val text: String)
     private data class Identity(val caption: Caption, val publishedTime: String?, val fullTitle: Boolean)
-    private data class MediaContext(val date: String, val kind: String, val source: String)
     private data class ClippedScope(val date: String, val kind: String, val time: String?)
     private data class ClippedSummary(val counted: List<ArchivedPost>, val uncertain: List<ArchivedPost>)
 
@@ -238,8 +317,6 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
 
         fun identity() = Identity(caption(), publishedTime, hasFullTitle)
 
-        fun mediaContext(): MediaContext? = if (date == null || mediaSource.isNullOrBlank()) null else MediaContext(date, kind, mediaSource)
-
         fun clippedScope(): ClippedScope? = if (date == null || hasFullTitle) null else ClippedScope(date, kind, publishedTime)
 
         fun clippedHead(): IntArray = caption().text.replace(trailingEllipsis, "").trimEnd().codePoints().toArray()
@@ -247,10 +324,16 @@ internal class WemikaMomentsArchive(filesDir: File, private val clock: Clock = C
 
     private companion object {
         const val MEDIA_PREFIX_LENGTH = 6
+        const val TIMED_VIDEO_PREFIX_LENGTH = 7L
+        const val MIN_HAN_MEDIA_LENGTH = 8
+        const val MAX_MEDIA_EDITS = 2
         const val CLIPPED_PREFIX_LENGTH = 12
         val whitespace = Regex("\\s+")
+        val ocrAsciiPrefix = Regex("^[A-Za-z0-9]+")
         val trailingEllipsis = Regex("(?:\\.{2,}|[…⋯‥])+$")
 
         fun canonicalText(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFKC).trim().replace(whitespace, " ")
+
+        fun isHan(codePoint: Int): Boolean = Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN
     }
 }
