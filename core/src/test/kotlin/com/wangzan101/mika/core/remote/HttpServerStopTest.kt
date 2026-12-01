@@ -57,4 +57,29 @@ class HttpServerStopTest {
             clients.forEach { it.close() }
         }
     }
+
+    @Test fun stoppingAllowsImmediateRebindBetweenLoopbackAndWildcardOnSamePort() {
+        val probe = server()
+        probe.start()
+        val fixedPort = probe.port
+        probe.stop()
+
+        repeat(20) {
+            val wildcard = MiniHttpServer(RemoteHost.bindAddress(allowAllInterfaces = true, port = fixedPort), handler = { HttpResponse.empty(200) })
+            wildcard.start()
+            try {
+                Socket(loopback, fixedPort).use(::request)
+            } finally {
+                wildcard.stop()
+            }
+
+            val localOnly = MiniHttpServer(RemoteHost.bindAddress(allowAllInterfaces = false, port = fixedPort), handler = { HttpResponse.empty(200) })
+            localOnly.start()
+            try {
+                Socket(loopback, fixedPort).use(::request)
+            } finally {
+                localOnly.stop()
+            }
+        }
+    }
 }

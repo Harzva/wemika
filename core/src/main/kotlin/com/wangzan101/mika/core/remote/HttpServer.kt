@@ -59,6 +59,7 @@ class MiniHttpServer(
     private val slots = Semaphore(maxConnections)
     private val open = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Socket, Boolean>())
     @Volatile private var server: ServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
 
     /** 实际监听的端口(给 0 时由系统挑)。 */
     val port: Int get() = server?.localPort ?: -1
@@ -71,13 +72,18 @@ class MiniHttpServer(
         try { s.bind(bind, 32) } catch (e: IOException) { s.close(); throw e }
         server = s
         running.set(true)
-        Thread({ acceptLoop(s) }, "remote-accept").apply { isDaemon = true }.start()
+        acceptThread = Thread({ acceptLoop(s) }, "remote-accept").apply { isDaemon = true; start() }
     }
 
     @Synchronized fun stop() {
         running.set(false)
         runCatching { server?.close() }
         server = null
+        val thread = acceptThread
+        acceptThread = null
+        if (thread != null && thread !== Thread.currentThread()) {
+            try { thread.join(500) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        }
         open.forEach { runCatching { it.close() } }
         open.clear()
     }
