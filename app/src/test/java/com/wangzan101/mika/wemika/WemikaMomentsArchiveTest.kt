@@ -155,6 +155,59 @@ class WemikaMomentsArchiveTest {
     }
 
     @Test
+    fun clippedVideoCanMatchAUniqueTimedDetailWithTwoOcrSourceEdits() {
+        val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+        val listPost = WemikaMomentPost(date, "春季活动通知🐧…", "video", complete = false,
+            mediaSource = "W3东海城市建设学院")
+        val detail = listPost.copy(title = "春季活动通知🎉，欢迎报名", publishedTime = "16:19", liked = true,
+            complete = true, mediaSource = "东海城市建研社学院")
+
+        val matched = archive.save(contact, listOf(listPost, detail))
+        assertEquals(listOf(detail), matched.posts)
+        assertEquals(1, matched.confirmedCount)
+
+        val unrelated = detail.copy(mediaSource = "西岭工业艺术研究院")
+        assertEquals(2, archive.save("其他测试联系人", listOf(listPost, unrelated)).confirmedCount)
+        val fullList = listPost.copy(title = "春季活动通知🐧整理", complete = true)
+        assertEquals(2, archive.save("另一个测试联系人", listOf(fullList, detail)).confirmedCount)
+    }
+
+    @Test
+    fun exactVideoSourceWinsAndAmbiguousOcrSourcesDoNotIncrementFrequency() {
+        val archive = WemikaMomentsArchive(tmp.newFolder(), clock)
+        val listPost = WemikaMomentPost(date, "春季活动通知🐧…", "video", complete = false,
+            mediaSource = "W3东海城市建设学院")
+        val first = listPost.copy(title = "春季活动通知🎉，上午安排", publishedTime = "09:00",
+            complete = true, mediaSource = "东海城市建研社学院")
+        val second = first.copy(title = "春季活动通知🌟，下午安排", publishedTime = "15:00", mediaSource = "东海城市建社学院")
+        val ambiguous = archive.save(contact, listOf(listPost, first, second))
+        assertEquals(listOf(listPost, first, second).toSet(), ambiguous.posts.toSet())
+        assertEquals(2, ambiguous.count7d)
+
+        val exact = first.copy(title = "春季活动通知🎈，晚上安排", publishedTime = "20:00", mediaSource = listPost.mediaSource)
+        val resolved = archive.save(contact, listOf(exact))
+        assertEquals(listOf(exact, second, first), resolved.posts)
+        assertEquals(3, resolved.count7d)
+    }
+
+    @Test
+    fun repeatedTimedVideoOcrKeepsVerifiedLikeAndSourceWithoutMergingAnotherMinute() {
+        val directory = tmp.newFolder()
+        val archive = WemikaMomentsArchive(directory, clock)
+        val first = WemikaMomentPost(date, "春季活动新通知🐧 教师寄语", "video", publishedTime = "16:19",
+            mediaSource = "东海城市建设学院")
+        val repeated = first.copy(title = "春季活动新通知🎉 教师寄语现场", liked = true, mediaSource = null)
+        val anotherMinute = first.copy(publishedTime = "16:20")
+        archive.save(contact, listOf(first, anotherMinute))
+        archive.save(contact, listOf(repeated))
+
+        val restored = requireNotNull(WemikaMomentsArchive(directory, clock).review(contact))
+        assertEquals(2, restored.confirmedCount)
+        assertEquals(listOf("16:20", "16:19"), restored.posts.map { it.publishedTime })
+        assertEquals(repeated.copy(mediaSource = first.mediaSource), restored.posts.last())
+    }
+
+    @Test
     fun legacyClippedLinkWithOneOcrSubstitutionUsesTheLongestTitleAndMaximumRows() {
         val directory = tmp.newFolder()
         val file = File(directory, "wemika/moments.json")
