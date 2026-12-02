@@ -1,5 +1,6 @@
 package com.wangzan101.mika.ui
 
+import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -92,5 +93,52 @@ class NavStackTest {
         assertEquals(listOf(Route.Chat, Route.CallMode), nav.stack)
         nav.leave(Route.VoiceCall)
         assertEquals(listOf(Route.Chat, Route.CallMode), nav.stack)
+    }
+
+    @Test fun personalRootBootsWithoutBackAndResetsToPersonal() {
+        val nav = NavStack(listOf(Route.Personal), rootRoute = Route.Personal)
+        assertEquals(Route.Personal, nav.current)
+        assertEquals(listOf(Route.Personal), nav.stack)
+        assertFalse(nav.canGoBack)
+        assertFalse(nav.back())
+
+        assertEquals(listOf(Route.Personal), NavStack(emptyList(), rootRoute = Route.Personal).stack)
+
+        nav.push(Route.Settings)
+        assertEquals(listOf(Route.Personal, Route.Settings), nav.stack)
+        assertTrue(nav.canGoBack)
+        assertTrue(nav.back())
+        assertEquals(listOf(Route.Personal), nav.stack)
+
+        nav.push(Route.Chat)
+        assertEquals(listOf(Route.Personal, Route.Chat), nav.stack)
+        assertTrue(nav.back())
+        assertEquals(listOf(Route.Personal), nav.stack)
+
+        nav.push(Route.Plans)
+        nav.reset()
+        assertEquals(listOf(Route.Personal), nav.stack)
+
+        nav.push(Route.Settings)
+        nav.push(Route.Personal)
+        assertEquals(listOf(Route.Personal), nav.stack)
+
+        nav.show(Route.Personal)
+        assertEquals(listOf(Route.Personal), nav.stack)
+        assertFalse(nav.canGoBack)
+    }
+
+    @Test fun saverRoundTripsCustomRootRouteAndDrawerFlag() {
+        val saver = NavStack.saver(Route.Personal)
+        val original = NavStack(listOf(Route.Personal), rootRoute = Route.Personal).apply {
+            pushFromDrawer(Route.Settings)
+        }
+        val saved = with(saver) { SaverScope { true }.save(original) }!!
+        val restored = saver.restore(saved)!!
+        assertEquals(Route.Personal, restored.rootRoute)
+        assertEquals(listOf(Route.Personal, Route.Settings), restored.stack)
+        assertTrue(restored.back())
+        assertTrue(restored.reopenDrawer)
+        assertEquals(listOf(Route.Personal), restored.stack)
     }
 }

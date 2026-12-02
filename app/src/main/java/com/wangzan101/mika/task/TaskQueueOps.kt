@@ -107,7 +107,7 @@ internal fun TaskService.startFollowUp(item: QueuedFollowUp) {
 
 internal fun TaskService.channelFor(peer: ChannelPeer, scheduled: Boolean = false): Channel = when (peer.channelId) {
     LocalChannel.ID -> if (scheduled) scheduledLocalChannel else localChannel
-    else -> checkNotNull((application as com.wangzan101.mika.MikaApp).wechat.channelFor(peer.channelId)) {
+    else -> checkNotNull((application as com.wangzan101.mika.MikaApp).edition.channelFor(peer.channelId)) {
         "unknown channel ${peer.channelId}"
     }
 }

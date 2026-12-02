@@ -2,6 +2,7 @@ package com.wangzan101.mika.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.wangzan101.mika.CurrentEdition
 import com.wangzan101.mika.capsule.CapsuleCardScale
 import com.wangzan101.mika.capsule.CapsuleDock
 import com.wangzan101.mika.capsule.CardDocking
@@ -35,7 +36,10 @@ class FeatureFlags(private val prefs: SharedPreferences) {
         prefs.edit().putString(SCHEDULED_QUIET_HOURS, "${hours.enabled},${hours.start},${hours.end}").apply()
     }
 
-    fun personalStart(): Boolean = prefs.getBoolean(PERSONAL_START, false)
+    fun personalStart(): Boolean {
+        if (CurrentEdition.isBotStudio) return true
+        return prefs.getBoolean(PERSONAL_START, CurrentEdition.defaultPersonalStart)
+    }
 
     fun setPersonalStart(on: Boolean) {
         prefs.edit().putBoolean(PERSONAL_START, on).apply()
@@ -321,7 +325,10 @@ class FeatureFlags(private val prefs: SharedPreferences) {
     }
 
     /** 主动能力(见 [com.wangzan101.mika.proactive.ProactiveRuntime]):读所选 App 的通知;默认关。 */
-    fun proactive(): Boolean = prefs.getBoolean(PROACTIVE, false)
+    fun proactive(): Boolean {
+        if (!CurrentEdition.supportsWechat) return false
+        return prefs.getBoolean(PROACTIVE, false)
+    }
 
     fun setProactive(on: Boolean) {
         prefs.edit().putBoolean(PROACTIVE, on).commit()

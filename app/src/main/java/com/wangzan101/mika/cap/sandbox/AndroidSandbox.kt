@@ -3,6 +3,7 @@ package com.wangzan101.mika.cap.sandbox
 import android.content.Context
 import android.net.ConnectivityManager
 import android.util.Log
+import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.cap.OutputCollector
 import com.wangzan101.mika.chat.SharedFile
 import com.wangzan101.mika.core.cap.sandbox.CommandResult
@@ -130,7 +131,7 @@ class AndroidSandbox internal constructor(
         SandboxDirs(context), { state.status.value }, { dns(context) }, bridges = true, version = versionOf(context),
         exporter = ShareExporter(context)::export, onShared = onShared, sync = { SkillsSync.sync(SandboxDirs(context)) { state.status.value is SandboxStatus.Ready } },
         skillFiles = { SkillsSync.bundled },
-        startPreparing = { RuntimePreparer.ensure(context, retryFailed = true) },
+        startPreparing = { (context.applicationContext as? MikaApp)?.edition?.prepareSandboxIfNeeded(context, retryFailed = true) },
         allowNetwork = { state.networkAllowed },
         proxy = { NetProxyStore.get(context).get() },
         clientScript = { context.assets.open("sandbox/mika").use { it.readBytes() } },

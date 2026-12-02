@@ -51,8 +51,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wangzan101.mika.R
+import com.wangzan101.mika.botstudio.BotStudioSessionPort
+import com.wangzan101.mika.botstudio.PairingConfig
+import com.wangzan101.mika.botstudio.ui.BotMentionParser
+import com.wangzan101.mika.botstudio.ui.JarvisBotDrawerSheet
+import com.wangzan101.mika.botstudio.ui.JarvisPairingDialog
+import com.wangzan101.mika.botstudio.ui.JarvisPinnedApprovalBar
+import com.wangzan101.mika.botstudio.ui.JarvisPipPanel
+import com.wangzan101.mika.botstudio.ui.JarvisStatusBanners
+import com.wangzan101.mika.botstudio.ui.JarvisTaskCapsule
+import com.wangzan101.mika.botstudio.ui.JarvisTopBar
+import com.wangzan101.mika.botstudio.ui.JarvisUiCopy
+import com.wangzan101.mika.botstudio.ui.JarvisUiStateMapper
+import com.wangzan101.mika.botstudio.ui.PairingLinkAction
+import com.wangzan101.mika.botstudio.ui.PairingLinkNormalizer
+import com.wangzan101.mika.core.personal.PersonalSessionPort
 import com.wangzan101.mika.core.personal.PersonalTask
 import com.wangzan101.mika.core.personal.PersonalSystemException
+import com.wangzan101.mika.personal.LocalPersonalSessionPort
 import com.wangzan101.mika.personal.displayText
 import com.wangzan101.mika.personal.displayDetail
 import com.wangzan101.mika.personal.displayResult
@@ -63,6 +79,8 @@ import com.wangzan101.mika.personal.PersonalPhonePreview
 import com.wangzan101.mika.personal.PersonalRuntime
 import com.wangzan101.mika.ui.components.ActivitySizedDialog
 import com.wangzan101.mika.ui.components.BarIconButton
+import com.wangzan101.mika.ui.components.ButtonKind
+import com.wangzan101.mika.ui.components.ButtonSize
 import com.wangzan101.mika.ui.components.MikaButton
 import com.wangzan101.mika.ui.components.MikaLogo
 import com.wangzan101.mika.ui.components.cardSurface
@@ -79,6 +97,7 @@ import com.wangzan101.mika.voice.VoiceSource
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -128,25 +147,65 @@ fun PersonalAgentScreen(
     onModels: () -> Unit,
     onPickSpeech: () -> Unit,
     onOpenVoicePacks: () -> Unit = {},
+    sessionPort: PersonalSessionPort? = null,
+    pendingPairingLink: String? = null,
+    onPairingLinkConsumed: () -> Unit = {},
 ) {
-    val state by runtime.state.collectAsState()
+    val effectivePort = sessionPort ?: remember(runtime) { LocalPersonalSessionPort(runtime) }
+    val sessionState by effectivePort.state.collectAsState()
+    val botStudioPort = effectivePort as? BotStudioSessionPort
+    val isJarvisRemote = botStudioPort != null && !sessionState.isLocalIsolatedMode
+    val pairingFlow = remember(botStudioPort) { botStudioPort?.pairingConfig ?: MutableStateFlow(PairingConfig()) }
+    val pairingConfig by pairingFlow.collectAsState()
     val actionError by runtime.error.collectAsState()
     val c = MikaTheme.colors
     val reduceMotion = MikaTheme.reduceMotion
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
-    var draft by rememberSaveable { mutableStateOf("") }
     var voiceHolding by remember { mutableStateOf(false) }
     var profile by rememberSaveable { mutableStateOf(false) }
     var selectedTask by rememberSaveable { mutableStateOf<String?>(null) }
     var replayTask by rememberSaveable { mutableStateOf<String?>(null) }
     var openingPreview by remember { mutableStateOf<PersonalPhonePreview?>(null) }
     var sendError by remember { mutableStateOf<String?>(null) }
+    var showPairingDialog by rememberSaveable { mutableStateOf(false) }
+    var pairingDialogLink by rememberSaveable { mutableStateOf<String?>(null) }
+    var showBotDrawer by rememberSaveable { mutableStateOf(false) }
+    var pipExpanded by rememberSaveable { mutableStateOf(false) }
+    var resolvingApprovalId by remember { mutableStateOf<String?>(null) }
+    var dismissedUnknownKey by rememberSaveable { mutableStateOf<String?>(null) }
     var followLatest by rememberSaveable { mutableStateOf(true) }
     var composerHeight by remember { mutableIntStateOf(0) }
     var previousComposerHeight by remember { mutableIntStateOf(0) }
-    val messages = remember(state.messages) {
-        state.messages.mapNotNull { message ->
+
+    val unknownOutcomeKey = remember(sessionState) {
+        JarvisUiStateMapper.unknownOutcomeDismissKey(sessionState)
+    }
+    LaunchedEffect(unknownOutcomeKey) {
+        if (unknownOutcomeKey == null || (dismissedUnknownKey != null && dismissedUnknownKey != unknownOutcomeKey)) {
+            dismissedUnknownKey = null
+        }
+    }
+
+    LaunchedEffect(pendingPairingLink, botStudioPort) {
+        val link = pendingPairingLink ?: return@LaunchedEffect
+        if (botStudioPort != null) {
+            when (PairingLinkNormalizer.resolveForPairingState(link, botStudioPort.pairingConfig.value.paired)) {
+                is PairingLinkAction.ReconnectOnly -> {
+                    botStudioPort.refresh()
+                }
+                is PairingLinkAction.Pair, is PairingLinkAction.PrefillManual -> {
+                    pairingDialogLink = link
+                    showPairingDialog = true
+                }
+                null -> Unit
+            }
+        }
+        onPairingLinkConsumed()
+    }
+
+    val messages = remember(sessionState.messages) {
+        sessionState.messages.mapNotNull { message ->
             if (message.role == "task") null else message.conversationText().takeIf { it.isNotBlank() }?.let { text ->
                 if (text == message.text) message else message.copy(text = text)
             }
@@ -155,27 +214,52 @@ fun PersonalAgentScreen(
     // The spacer after the last message is the bottom anchor, at index messages.size.
     val list = rememberLazyListState(initialFirstVisibleItemIndex = messages.size)
     var previousMessageCount by rememberSaveable { mutableIntStateOf(messages.size) }
-    val active = state.tasks.filterNot { it.terminal }
+    val active = sessionState.tasks.filterNot { it.terminal }
     val activeIds = active.map { it.conversationId }
     val phonePreview = remember(runtime, activeIds) { runtime.phonePreview(activeIds) }
+    val mappedDeskTasks = remember(isJarvisRemote, sessionState.tasks, sessionState.bots, sessionState.unknownOutcomeTaskIds) {
+        if (isJarvisRemote) {
+            JarvisUiStateMapper.mapActiveTasksToDeskViews(
+                tasks = sessionState.tasks,
+                bots = sessionState.bots,
+                unknownOutcomeIds = sessionState.unknownOutcomeTaskIds,
+            )
+        } else {
+            emptyList()
+        }
+    }
+    val selectedBot = remember(isJarvisRemote, sessionState.bots, sessionState.activeBotId) {
+        if (isJarvisRemote) JarvisUiStateMapper.resolveActiveBot(sessionState) else null
+    }
     val zone = remember { ZoneId.systemDefault() }
     val dayFormat = personalDayFormat()
     val context = LocalContext.current
     val sendFailed = stringResource(R.string.personal_send_failed)
-    fun send() {
-        val text = draft.trim()
+
+    fun sendText(raw: String) {
+        val text = raw.trim()
         if (text.isEmpty()) return
-        draft = ""
         keyboard?.hide()
         followLatest = true
         scope.launch {
-            runCatching { runtime.send(text) }
-                .onFailure {
-                    draft = text
-                    sendError = personalSystemText(context, (it as? PersonalSystemException)?.systemType, it.message ?: sendFailed)
-                }
+            if (isJarvisRemote) {
+                val targetBotId = BotMentionParser.resolveSendTarget(
+                    text = text,
+                    activeBotId = sessionState.activeBotId,
+                    bots = sessionState.bots,
+                )
+                runCatching { effectivePort.sendMessage(text, targetBotId = targetBotId) }
+                    .onFailure { sendError = it.message ?: sendFailed }
+            } else {
+                runCatching { effectivePort.sendMessage(text, targetBotId = null) }
+                    .onSuccess { effectivePort.updateDraft("") }
+                    .onFailure {
+                        sendError = personalSystemText(context, (it as? PersonalSystemException)?.systemType, it.message ?: sendFailed)
+                    }
+            }
         }
     }
+
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.layoutInfo }.collect { (scrolling, layout) ->
             if (scrolling) followLatest = (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) >= layout.totalItemsCount - 3
@@ -193,23 +277,117 @@ fun PersonalAgentScreen(
     }
 
     Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().testTag("personal-screen")) {
-        PersonalHeader(
-            active, phonePreview, onOpenDrawer, { profile = true }, { selectedTask = it.id },
-            onOpenPreview = { preview ->
-                openingPreview = preview
-                replayTask = preview.conversationId
-            },
-        )
+        if (botStudioPort != null) {
+            JarvisTopBar(
+                sessionState = sessionState,
+                pairingConfig = pairingConfig,
+                pipExpanded = pipExpanded,
+                onOpenDrawer = onOpenDrawer,
+                onOpenProfile = { profile = true },
+                onOpenPairing = {
+                    pairingDialogLink = null
+                    showPairingDialog = true
+                },
+                onOpenBotDrawer = { showBotDrawer = true },
+                onTogglePip = { pipExpanded = !pipExpanded },
+                onToggleLocalMode = {
+                    scope.launch { effectivePort.switchMode(!sessionState.isLocalIsolatedMode) }
+                },
+                onEmergencyStop = {
+                    scope.launch { effectivePort.emergencyStop(null) }
+                },
+            )
+            if (pipExpanded) {
+                JarvisPipPanel(
+                    botStudioPort = botStudioPort,
+                    sessionState = sessionState,
+                    phonePreview = phonePreview,
+                    onOpenPhoneReplay = { preview ->
+                        openingPreview = preview
+                        replayTask = preview.conversationId
+                    },
+                    onClose = { pipExpanded = false },
+                )
+            }
+            if (isJarvisRemote) {
+                JarvisPinnedApprovalBar(
+                    approvals = sessionState.pendingApprovals,
+                    resolvingApprovalId = resolvingApprovalId,
+                    onResolve = { req, decision ->
+                        if (resolvingApprovalId != null) return@JarvisPinnedApprovalBar
+                        resolvingApprovalId = req.approvalId
+                        scope.launch {
+                            try {
+                                effectivePort.resolveApproval(req.approvalId, decision, null)
+                            } finally {
+                                if (resolvingApprovalId == req.approvalId) {
+                                    resolvingApprovalId = null
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+            JarvisStatusBanners(
+                sessionState = sessionState,
+                isBotStudioEdition = true,
+                showUnknownOutcome = JarvisUiStateMapper.shouldShowUnknownOutcomeBanner(sessionState, dismissedUnknownKey),
+                onSwitchToDesktop = { scope.launch { effectivePort.switchMode(false) } },
+                onRefresh = { effectivePort.refresh() },
+                onDismissError = {
+                    dismissedUnknownKey = JarvisUiStateMapper.unknownOutcomeDismissKey(sessionState)
+                    effectivePort.clearError()
+                },
+            )
+        } else {
+            PersonalHeader(
+                active, phonePreview, onOpenDrawer, { profile = true }, { selectedTask = it.id },
+                onOpenPreview = { preview ->
+                    openingPreview = preview
+                    replayTask = preview.conversationId
+                },
+            )
+        }
         Box(Modifier.weight(1f).fillMaxWidth().voiceDim(voiceHolding, reduceMotion)) {
             LazyColumn(state = list, modifier = Modifier.fillMaxSize().testTag("personal-timeline"),
                 contentPadding = PaddingValues(horizontal = MikaSpace.Page, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (messages.isEmpty()) item("welcome") {
-                    Column(Modifier.fillMaxWidth().padding(top = 60.dp, bottom = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(stringResource(R.string.personal_welcome_title), style = MikaType.LargeTitle, color = c.ink, textAlign = TextAlign.Center)
-                        Text(stringResource(R.string.personal_welcome_body),
-                            Modifier.padding(top = 12.dp), color = c.ink2, style = MikaType.Body, textAlign = TextAlign.Center)
-                        TextButton(onClick = onModels, Modifier.padding(top = 16.dp)) { Text(stringResource(R.string.personal_view_model)) }
+                    if (isJarvisRemote) {
+                        Column(Modifier.fillMaxWidth().padding(top = 48.dp, bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                if (pairingConfig.paired) JarvisUiCopy.WELCOME_READY_TITLE else JarvisUiCopy.WELCOME_UNPAIRED_TITLE,
+                                style = MikaType.LargeTitle,
+                                color = c.ink,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                if (pairingConfig.paired) JarvisUiCopy.WELCOME_READY_BODY else JarvisUiCopy.WELCOME_UNPAIRED_BODY,
+                                Modifier.padding(top = 12.dp),
+                                color = c.ink2,
+                                style = MikaType.Body,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (!pairingConfig.paired) {
+                                MikaButton(
+                                    text = JarvisUiCopy.ACTION_PAIR,
+                                    onClick = {
+                                        pairingDialogLink = null
+                                        showPairingDialog = true
+                                    },
+                                    modifier = Modifier.padding(top = 18.dp).testTag("jarvis-welcome-pair"),
+                                    kind = ButtonKind.Primary,
+                                    size = ButtonSize.Medium,
+                                )
+                            }
+                        }
+                    } else {
+                        Column(Modifier.fillMaxWidth().padding(top = 60.dp, bottom = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(stringResource(R.string.personal_welcome_title), style = MikaType.LargeTitle, color = c.ink, textAlign = TextAlign.Center)
+                            Text(stringResource(R.string.personal_welcome_body),
+                                Modifier.padding(top = 12.dp), color = c.ink2, style = MikaType.Body, textAlign = TextAlign.Center)
+                            TextButton(onClick = onModels, Modifier.padding(top = 16.dp)) { Text(stringResource(R.string.personal_view_model)) }
+                        }
                     }
                 }
                 itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
@@ -217,7 +395,7 @@ fun PersonalAgentScreen(
                     val priorDate = messages.getOrNull(index - 1)?.let {
                         Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate()
                     }
-                    val task = message.taskId?.let { id -> state.tasks.find { it.id == id } }
+                    val task = message.taskId?.let { id -> sessionState.tasks.find { it.id == id } }
                     val user = message.role == "user"
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
                         if (date != priorDate) {
@@ -246,42 +424,89 @@ fun PersonalAgentScreen(
                 onClick = { followLatest = true; scope.launch { list.scrollToItem(messages.size) } },
                 modifier = Modifier.align(Alignment.BottomCenter).background(c.surface, CircleShape)) { Text(stringResource(R.string.personal_latest)) }
         }
+        if (isJarvisRemote && mappedDeskTasks.isNotEmpty()) {
+            JarvisTaskCapsule(
+                tasks = mappedDeskTasks,
+                reduceMotion = reduceMotion,
+                backdrop = null,
+                onStopTask = { taskId -> scope.launch { effectivePort.emergencyStop(taskId) } },
+                onTaskDetail = { taskId -> selectedTask = taskId },
+                onEmergencyStopAll = { scope.launch { effectivePort.emergencyStop(null) } },
+            )
+        }
         Composer(
             modifier = Modifier.onSizeChanged { composerHeight = it.height }.testTag("personal-composer"),
-            text = draft,
-            onText = { draft = it },
+            text = sessionState.draftText,
+            onText = { effectivePort.updateDraft(it) },
             mode = ComposerMode.Idle,
             hasHistory = messages.isNotEmpty(),
-            onSend = ::send,
-            onStop = {},
+            onSend = { sendText(sessionState.draftText) },
+            onStop = {
+                if (isJarvisRemote) {
+                    scope.launch { effectivePort.emergencyStop(null) }
+                }
+            },
+            working = isJarvisRemote && sessionState.isBusy,
             reduceMotion = reduceMotion,
-            voice = voice,
-            onVoiceText = { draft = HoldToTalk.join(draft, it) },
+            voice = if (isJarvisRemote) botStudioPort!!.voiceSource else voice,
+            onVoiceText = { spoken -> effectivePort.updateDraft(HoldToTalk.join(sessionState.draftText, spoken)) },
+            onVoiceSend = if (isJarvisRemote) {
+                { spoken -> sendText(HoldToTalk.join(sessionState.draftText, spoken)) }
+            } else {
+                null
+            },
             onPickSpeech = onPickSpeech,
             onOpenVoicePacks = onOpenVoicePacks,
             onVoiceHolding = { voiceHolding = it },
             sendFromIme = true,
+            draftKey = if (isJarvisRemote) "botstudio-remote" else "personal-local",
+            bots = if (isJarvisRemote) sessionState.bots else emptyList(),
+            selectedBot = selectedBot,
+            onClearSelectedBot = if (isJarvisRemote && selectedBot != null) {
+                { botStudioPort.selectBot(null) }
+            } else {
+                null
+            },
+            onSelectMentionBot = if (isJarvisRemote) {
+                { bot -> botStudioPort.selectBot(bot.id) }
+            } else {
+                null
+            },
         )
     }
     if (profile) {
         PersonalProfileDialog(
-            state.tasks, memoryRuntime,
+            sessionState.tasks, memoryRuntime,
             onDismiss = { profile = false },
             onTask = { task -> profile = false; selectedTask = task.id },
         )
     }
-    selectedTask?.let { id -> state.tasks.find { it.id == id } }?.let { task ->
+    selectedTask?.let { id -> sessionState.tasks.find { it.id == id } }?.let { task ->
         key(task.id) {
-            val hasReplay by produceState(false, task.terminal) {
-                do {
-                    value = runtime.replayFrames(task.conversationId).isNotEmpty()
-                    if (!task.terminal && !value) delay(1_000)
-                } while (!task.terminal && !value)
+            val hasReplay by produceState(false, task.terminal, isJarvisRemote) {
+                if (isJarvisRemote) {
+                    value = false
+                } else {
+                    do {
+                        value = runtime.replayFrames(task.conversationId).isNotEmpty()
+                        if (!task.terminal && !value) delay(1_000)
+                    } while (!task.terminal && !value)
+                }
             }
-            PersonalTaskSheet(task, onDismiss = { selectedTask = null },
-                onOpen = { selectedTask = null; onOpenTask(task.conversationId) },
-                onStop = { runtime.stop(task.id) },
-                onReplay = if (hasReplay) ({ selectedTask = null; replayTask = task.conversationId }) else null)
+            PersonalTaskSheet(
+                task = task,
+                onDismiss = { selectedTask = null },
+                onOpen = {
+                    selectedTask = null
+                    if (isJarvisRemote) {
+                        botStudioPort?.selectBot(task.conversationId.takeIf { botId -> sessionState.bots.any { it.id == botId } })
+                    } else {
+                        onOpenTask(task.conversationId)
+                    }
+                },
+                onStop = { scope.launch { effectivePort.emergencyStop(task.id) } },
+                onReplay = if (hasReplay) ({ selectedTask = null; replayTask = task.conversationId }) else null,
+            )
         }
     }
     replayTask?.let { id ->
@@ -292,9 +517,50 @@ fun PersonalAgentScreen(
             }
         }
     }
-    val actionErrorText = actionError?.let { personalStopErrorText(context, it) }
-    (sendError ?: actionErrorText)?.let { error -> AlertDialog(onDismissRequest = { sendError = null; runtime.clearError() }, text = { Text(error) },
-        confirmButton = { TextButton(onClick = { sendError = null; runtime.clearError() }) { Text(stringResource(R.string.personal_ok)) } }) }
+    if (showBotDrawer && isJarvisRemote) {
+        JarvisBotDrawerSheet(
+            bots = sessionState.bots,
+            activeBotId = sessionState.activeBotId,
+            onSelectBot = { botId -> botStudioPort.selectBot(botId) },
+            onMentionBot = { bot ->
+                val cur = sessionState.draftText
+                val mention = "@${bot.name} "
+                val updated = if (cur.isBlank()) mention else "${cur.trimEnd()} $mention"
+                effectivePort.updateDraft(updated)
+                botStudioPort.selectBot(bot.id)
+            },
+            onDismiss = { showBotDrawer = false },
+        )
+    }
+    if (showPairingDialog && botStudioPort != null) {
+        JarvisPairingDialog(
+            port = botStudioPort,
+            pairingConfig = pairingConfig,
+            initialRawLink = pairingDialogLink,
+            onDismiss = {
+                showPairingDialog = false
+                pairingDialogLink = null
+            },
+        )
+    }
+    val actionErrorText = if (botStudioPort == null || sessionState.isLocalIsolatedMode) {
+        actionError?.let { personalStopErrorText(context, it) }
+    } else {
+        sessionState.errorMessage?.takeIf {
+            JarvisUiStateMapper.shouldShowPopupErrorDialog(sessionState.errorSystemType, it)
+        }
+    }
+    (sendError ?: actionErrorText)?.let { error ->
+        AlertDialog(
+            onDismissRequest = { sendError = null; effectivePort.clearError() },
+            text = { Text(error) },
+            confirmButton = {
+                TextButton(onClick = { sendError = null; effectivePort.clearError() }) {
+                    Text(stringResource(R.string.personal_ok))
+                }
+            },
+        )
+    }
 }
 
 @Composable

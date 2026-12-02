@@ -23,28 +23,33 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
+import com.wangzan101.mika.CurrentEdition
 import com.wangzan101.mika.ui.theme.MikaTheme
 
 /** App 里的页面。对话是根页面,其余都从它(或从设置)进去,返回时回到进来的那一页。 */
 enum class Route { Chat, Personal, Settings, Memory, Plans, Browser, Files, Run, Source, PhoneSetup, Models, Usage, SpeechModel, VoiceModel, ImageModel, Welcome, ModelSetup, About, License, UpdateMirrors, Screens, Teach, Calls, Report, Playback, Persona, VoiceCatalog, RealtimeVoice, VoiceServices, CallMode, VoiceCall, VideoModel, VoicePacks }
 
 /**
- * 页面栈:最底下永远是对话页。[push] 进一页,[back] 回上一页(已在对话页时返回 false,交给系统退出)。
+ * 页面栈:最底下永远是根页面([rootRoute],默认对话页)。[push] 进一页,[back] 回上一页(已在根页面时返回 false,交给系统退出)。
  * 返回键和页面上的返回按钮走同一个 [back],所以两者总是一致。
  */
 @Stable
-class NavStack(initial: List<Route> = listOf(Route.Chat), fromDrawer: Boolean = false) {
-    var stack: List<Route> by mutableStateOf(normalize(initial))
+class NavStack(
+    initial: List<Route> = listOf(Route.Chat),
+    fromDrawer: Boolean = false,
+    val rootRoute: Route = Route.Chat,
+) {
+    var stack: List<Route> by mutableStateOf(normalize(initial, rootRoute))
         private set
 
-    /** 这一串页面是从侧栏进去的:退回对话页时要回到打开的侧栏。 */
+    /** 这一串页面是从侧栏进去的:退回根页面时要回到打开的侧栏。 */
     private var fromDrawer = fromDrawer && stack.size > 1
 
-    /** 刚从侧栏进去的页面退回到了对话页,侧栏该重新打开;打开后调 [drawerReopened]。 */
+    /** 刚从侧栏进去的页面退回到了根页面,侧栏该重新打开;打开后调 [drawerReopened]。 */
     var reopenDrawer: Boolean by mutableStateOf(false)
         private set
 
-    /** 每次外部跳转或系统分享回到对话页时递增,让已展开的侧栏一并收起。 */
+    /** 每次外部跳转或系统分享回到根页面时递增,让已展开的侧栏一并收起。 */
     var resetSerial: Int by mutableStateOf(0)
         private set
 
@@ -53,11 +58,11 @@ class NavStack(initial: List<Route> = listOf(Route.Chat), fromDrawer: Boolean = 
 
     /** 进一页;已经在这一页时不重复压栈。 */
     fun push(route: Route) {
-        if (route == Route.Chat) return reset()
+        if (route == rootRoute) return reset()
         if (current != route) stack = stack + route
     }
 
-    /** 从侧栏进一页:之后一路退回对话页时,侧栏是打开的。 */
+    /** 从侧栏进一页:之后一路退回根页面时,侧栏是打开的。 */
     fun pushFromDrawer(route: Route) {
         fromDrawer = true
         push(route)
@@ -75,14 +80,14 @@ class NavStack(initial: List<Route> = listOf(Route.Chat), fromDrawer: Boolean = 
 
     /** 把 [route] 摆到最上面:它已在栈里就退回到它(上面的页面关掉),不在就压进去。 */
     fun bringToTop(route: Route) {
-        if (route == Route.Chat) return reset()
+        if (route == rootRoute) return reset()
         val at = stack.indexOf(route)
         stack = if (at < 0) stack + route else stack.take(at + 1)
     }
 
     /** [route] 离开页面栈:在最上面时就是退一页,压在下面时把它抽掉;不在栈里不动。 */
     fun leave(route: Route) {
-        if (route == Route.Chat || route !in stack) return
+        if (route == rootRoute || route !in stack) return
         if (current == route) back() else stack = stack - route
     }
 
@@ -90,38 +95,60 @@ class NavStack(initial: List<Route> = listOf(Route.Chat), fromDrawer: Boolean = 
         reopenDrawer = false
     }
 
-    /** 只留对话页和 [route] 两层(首次上手的每一步用)。 */
+    /** 只留根页面和 [route] 两层(首次上手的每一步用)。 */
     fun show(route: Route) {
         fromDrawer = false
-        stack = normalize(listOf(route))
+        stack = normalize(listOf(route), rootRoute)
     }
 
-    /** 回到对话页(打开某个对话时)。 */
+    /** 回到根页面(打开某个对话时)。 */
     fun reset() {
         fromDrawer = false
         reopenDrawer = false
-        stack = listOf(Route.Chat)
+        stack = listOf(rootRoute)
         resetSerial++
     }
 
     companion object {
         private const val DRAWER_MARK = "fromDrawer"
+        private const val ROOT_PREFIX = "root:"
 
-        private fun normalize(list: List<Route>): List<Route> =
-            listOf(Route.Chat) + list.filter { it != Route.Chat }
+        private fun normalize(list: List<Route>, rootRoute: Route): List<Route> =
+            listOf(rootRoute) + list.filter { it != rootRoute }
 
-        val Saver: Saver<NavStack, ArrayList<String>> = Saver(
-            save = { ArrayList(it.stack.map(Route::name) + listOfNotNull(DRAWER_MARK.takeIf { _ -> it.fromDrawer })) },
+        fun saver(defaultRoot: Route = Route.Chat): Saver<NavStack, ArrayList<String>> = Saver(
+            save = {
+                ArrayList(
+                    listOf(ROOT_PREFIX + it.rootRoute.name) +
+                        it.stack.map(Route::name) +
+                        listOfNotNull(DRAWER_MARK.takeIf { _ -> it.fromDrawer }),
+                )
+            },
             restore = { names ->
-                NavStack(names.mapNotNull { n -> Route.entries.firstOrNull { it.name == n } }, fromDrawer = DRAWER_MARK in names)
+                val restoredRoot = names.firstOrNull { it.startsWith(ROOT_PREFIX) }
+                    ?.removePrefix(ROOT_PREFIX)
+                    ?.let { r -> Route.entries.firstOrNull { it.name == r } }
+                    ?: defaultRoot
+                NavStack(
+                    names.mapNotNull { n -> Route.entries.firstOrNull { it.name == n } },
+                    fromDrawer = DRAWER_MARK in names,
+                    rootRoute = restoredRoot,
+                )
             },
         )
+
+        val Saver: Saver<NavStack, ArrayList<String>> = saver()
     }
 }
 
 @Composable
-fun rememberNavStack(first: Route = Route.Chat): NavStack =
-    rememberSaveable(saver = NavStack.Saver) { NavStack(listOf(first)) }
+fun rememberNavStack(
+    first: Route = CurrentEdition.rootRoute,
+    rootRoute: Route = CurrentEdition.rootRoute,
+): NavStack =
+    rememberSaveable(rootRoute, saver = NavStack.saver(rootRoute)) {
+        NavStack(listOf(first), rootRoute = rootRoute)
+    }
 
 /** 页面切换的动效参数:时长、视差比例(旧页挪四分之一)、曲线。 */
 private object NavAnim {

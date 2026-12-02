@@ -24,8 +24,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.wangzan101.mika.core.cap.sandbox.SandboxStatus
-import com.wangzan101.mika.cap.sandbox.RootfsInstaller
-import com.wangzan101.mika.cap.sandbox.RuntimePreparer
 import com.wangzan101.mika.cap.sandbox.SandboxState
 import kotlinx.coroutines.launch
 import com.wangzan101.mika.ui.components.GroupCard
@@ -151,8 +149,7 @@ fun AdvancedSettings() {
         onClearAll = { clearing { usageReader.clearAll() } },
         onReset = {
             scope.launch {
-                RootfsInstaller.create(context).reset()
-                RuntimePreparer.ensure(context, retryFailed = true)
+                app.edition.resetAndPrepareSandbox(context)
                 reload++
             }
         },

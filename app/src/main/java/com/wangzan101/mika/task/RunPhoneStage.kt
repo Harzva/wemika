@@ -268,7 +268,7 @@ internal suspend fun TaskRun.assembleGate(ph: RunPhone): TaskGate {
     // 界面任务跟着本机开关走(判定每次重查);定时任务远程/本机两个开关任一即可。
     val unlockAuthorized = taskUnlockAuthorization(provenance.origin, channelPeer,
         localUnlockEnabled = { app.deviceAccess.settings.localEnabled }) { peer ->
-        app.wechat.store.canUnlock(peer)
+        app.edition.canUnlockWechat(peer)
     }
     // 本机任务(界面/定时)在本机开关开着时走本机分流;远程来源永远走远程分流
     fun useLocalUnlock() = (provenance.origin == RunOrigin.Ui || provenance.origin == RunOrigin.Trigger) &&

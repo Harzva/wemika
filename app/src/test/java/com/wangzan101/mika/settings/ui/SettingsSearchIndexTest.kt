@@ -55,6 +55,7 @@ class SettingsSearchIndexTest {
             "self_check", "mcp_servers", "personal", "personas", "memory",
             "usage", "voice_stt", "voice_tts", "call_mode", "voice_services", "image_model", "video_model",
             "live_task_updates", "shizuku", "shell_transport",
+            "wechat", "proactive", "personal_start",
         )) {
             assertFalse("$id 不该无条件出现", id in none)
         }
@@ -64,6 +65,10 @@ class SettingsSearchIndexTest {
         assertTrue("developer" in devOnly && "run_stats" in devOnly && "root" !in devOnly)
         val modelOnly = SettingsSearchIndex.available(setOf(SettingsRequirement.ModelSubPages)).map { it.id }
         assertTrue("usage" in modelOnly && "voice_tts" in modelOnly && "live_task_updates" !in modelOnly)
+        val wechatOnly = SettingsSearchIndex.available(setOf(SettingsRequirement.Wechat)).map { it.id }
+        assertTrue("wechat" in wechatOnly && "proactive" in wechatOnly && "personal_start" !in wechatOnly)
+        val nonBotStudioOnly = SettingsSearchIndex.available(setOf(SettingsRequirement.NonBotStudio)).map { it.id }
+        assertTrue("personal_start" in nonBotStudioOnly && "wechat" !in nonBotStudioOnly)
     }
 
     /** 13 种界面语言里,每个条目都按该语言的标题和同义词找得到;不靠英文关键词。 */

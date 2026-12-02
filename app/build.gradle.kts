@@ -19,18 +19,35 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        val coexist = providers.gradleProperty("botStudioCoexist").isPresent
-        applicationId = if (coexist) "com.botstudio.wemika" else "com.wangzan101.mika"
+        applicationId = "com.wangzan101.mika"
         minSdk = 29
         targetSdk = 35
         versionCode = 53
         versionName = "0.1.52"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
-        buildConfigField("int", "DEFAULT_MCP_PORT", if (coexist) "8766" else "8765")
+        buildConfigField("int", "DEFAULT_MCP_PORT", "8765")
         // 关于页版本号后的 Beta 标记;出正式版时改成 false
         buildConfigField("boolean", "BETA", "true")
         buildConfigField("boolean", "ADB_LOGS", "false")
+    }
+
+    val coexist = providers.gradleProperty("botStudioCoexist").isPresent
+    val devInstall = providers.gradleProperty("devInstall").isPresent
+    flavorDimensions += "edition"
+    productFlavors {
+        create("wechat") {
+            dimension = "edition"
+            applicationId = if (coexist) "com.botstudio.wemika" else "com.wangzan101.mika"
+            buildConfigField("int", "DEFAULT_MCP_PORT", if (coexist) "8766" else "8765")
+            buildConfigField("boolean", "IS_BOT_STUDIO", "false")
+        }
+        create("botStudio") {
+            dimension = "edition"
+            applicationId = "com.botstudio.mobile"
+            buildConfigField("int", "DEFAULT_MCP_PORT", "8766")
+            buildConfigField("boolean", "IS_BOT_STUDIO", "true")
+        }
     }
 
     // 沙箱程序只有 arm64 版本(jniLibs/arm64-v8a);APK 不限 ABI,别的设备照常安装、显示「此设备不支持沙箱」。
@@ -69,9 +86,11 @@ android {
 
     buildTypes {
         // 真机验收时并排安装,保留发行版和用户数据;默认构建标识不变。
-        if (providers.gradleProperty("devInstall").isPresent) getByName("debug") {
+        if (devInstall) getByName("debug") {
             applicationIdSuffix = ".dev"
-            resValue("string", "app_name", "WeMika Dev")
+        }
+        getByName("release") {
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         // 看流畅度用的包:和发布版一样不可调试(调试包不做预先编译,界面慢好几倍,手感不作数),
         // 用本机调试签名,能直接覆盖调试包、保留数据;可被性能工具采样。./gradlew :app:assemblePerf
@@ -81,9 +100,8 @@ android {
             isProfileable = true
             matchingFallbacks += "release"
             // 真机比较滑动手感也用优化包,仍覆盖 .dev 测试版并保留它的数据。
-            if (providers.gradleProperty("devInstall").isPresent) {
+            if (devInstall) {
                 applicationIdSuffix = ".dev"
-                resValue("string", "app_name", "WeMika Dev")
             }
         }
         // 本地日志检查包：并排安装，允许 adb run-as，首次启动即记录详细 Trace。
@@ -93,7 +111,6 @@ android {
             versionNameSuffix = "-logs"
             isDebuggable = true
             isProfileable = false
-            resValue("string", "app_name", "WeMika Logs")
             buildConfigField("boolean", "ADB_LOGS", "true")
             matchingFallbacks += "release"
         }
@@ -127,14 +144,17 @@ dependencies {
     implementation(libs.commonmark.ext.gfm.tables)
     implementation(libs.commonmark.ext.gfm.strikethrough)
     // 两种识别模型都随 APK 安装；首次使用不依赖 Play 服务下载。
-    implementation(libs.mlkit.text.recognition)
-    implementation(libs.mlkit.text.recognition.chinese)
+    "wechatImplementation"(libs.mlkit.text.recognition)
+    "wechatImplementation"(libs.mlkit.text.recognition.chinese)
     // 微信绑定二维码只在本机编码，不调用在线图片服务。
     implementation(libs.zxing.core)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     // 离线语音识别:sherpa-onnx 2.0.3(静态链接 onnxruntime),不在 Maven 上,放在 app/libs,校验值见 app/libs/README.md
-    implementation(files("libs/sherpa-onnx-2.0.3-static.aar"))
+    "wechatImplementation"(files("libs/sherpa-onnx-2.0.3-static.aar"))
+    // Bot Studio A2UI 生物识别确认
+    "botStudioImplementation"(libs.androidx.biometric)
+    "botStudioImplementation"(libs.androidx.fragment)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -156,10 +176,41 @@ dependencies {
 
 // JVM 单测只在 debug 上跑:release/perf/logs 的代码与 debug 相同,各编一遍、跑一遍只是重复(裸 :app:test 还会因此内存不够)
 androidComponents {
-    beforeVariants { variant -> if (variant.buildType != "debug") variant.enableUnitTest = false }
+    val devInstall = providers.gradleProperty("devInstall").isPresent
+    beforeVariants { variant ->
+        if (variant.buildType != "debug") variant.enableUnitTest = false
+        val isBotStudio = variant.productFlavors.any { it.first == "edition" && it.second == "botStudio" }
+        if (isBotStudio && (variant.buildType == "release" || variant.buildType == "perf")) {
+            variant.isMinifyEnabled = true
+            variant.shrinkResources = true
+        }
+    }
+    onVariants { variant ->
+        val isBotStudio = variant.productFlavors.any { it.first == "edition" && it.second == "botStudio" }
+        val baseName = if (isBotStudio) "Bot Studio" else "WeMika"
+        when {
+            variant.buildType == "logs" -> variant.resValues.put(
+                variant.makeResValueKey("string", "app_name"),
+                com.android.build.api.variant.ResValue("$baseName Logs"),
+            )
+            devInstall && (variant.buildType == "debug" || variant.buildType == "perf") -> variant.resValues.put(
+                variant.makeResValueKey("string", "app_name"),
+                com.android.build.api.variant.ResValue("$baseName Dev"),
+            )
+        }
+    }
+    onVariants(selector().withFlavor("edition" to "botStudio")) { variant ->
+        variant.androidResources.ignoreAssetsPatterns.add("!rootfs.tar.xz")
+        variant.packaging.jniLibs.excludes.addAll(
+            listOf("lib/armeabi-v7a/*.so", "lib/x86/*.so", "lib/x86_64/*.so"),
+        )
+    }
 }
 
 // LicensesTest 读仓库的 licenses/THIRD_PARTY_NOTICES.md:让它参与测试的增量判断
 tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("licenses/THIRD_PARTY_NOTICES.md")).withPropertyName("thirdPartyNotices")
+    providers.environmentVariable("TMPDIR").orNull?.takeIf { it.isNotBlank() }?.let { tmp ->
+        systemProperty("java.io.tmpdir", tmp)
+    }
 }

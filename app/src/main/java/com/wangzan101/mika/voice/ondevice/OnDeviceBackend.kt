@@ -1,5 +1,6 @@
 package com.wangzan101.mika.voice.ondevice
 
+import com.wangzan101.mika.CurrentEdition
 import java.io.File
 
 /** 一个本机推理后端,比如 sherpa-onnx。按清单里包的 [VoicePackEntry.backend] 找到它。 */
@@ -50,7 +51,7 @@ class OnDeviceSttException(val kind: Kind, message: String, cause: Throwable? = 
 }
 
 /** 后端注册表:构造时传入列表,测试换成假的。 */
-class OnDeviceBackends(private val backends: List<OnDeviceSttBackend> = listOf(SherpaOnnxBackend())) {
+class OnDeviceBackends(private val backends: List<OnDeviceSttBackend> = CurrentEdition.onDeviceSttBackends) {
     fun find(id: String): OnDeviceSttBackend? = backends.firstOrNull { it.id == id }
 
     /** 有这个后端、而且它认这种模型;清单解析时用它筛掉当前版本跑不了的包。 */

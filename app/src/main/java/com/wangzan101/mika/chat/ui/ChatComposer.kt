@@ -7,6 +7,7 @@ import com.wangzan101.mika.ui.components.keepsKeyboard
 import com.wangzan101.mika.ui.components.pageBackground
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,20 +16,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,15 +54,25 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wangzan101.mika.R
+import com.wangzan101.mika.botstudio.ui.BotMentionParser
+import com.wangzan101.mika.botstudio.ui.JarvisUiCopy
+import com.wangzan101.mika.core.personal.BotRosterEntry
 import com.wangzan101.mika.ui.components.GlassBackdrop
 import com.wangzan101.mika.ui.components.GlassBar
+import com.wangzan101.mika.ui.components.MikaCard
+import com.wangzan101.mika.ui.components.PillTone
+import com.wangzan101.mika.ui.components.StatusPill
 import com.wangzan101.mika.ui.theme.MikaIcons
+import com.wangzan101.mika.ui.theme.MikaShapes
 import com.wangzan101.mika.ui.theme.MikaSize
 import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
@@ -140,6 +155,10 @@ internal fun Composer(
     onTaskDetail: (String) -> Unit = {},
     /** 进度条里等手机座位的那一行:跳到占着手机的对话。 */
     onTaskJump: (String) -> Unit = {},
+    bots: List<BotRosterEntry> = emptyList(),
+    selectedBot: BotRosterEntry? = null,
+    onClearSelectedBot: (() -> Unit)? = null,
+    onSelectMentionBot: ((BotRosterEntry) -> Unit)? = null,
 ) {
     val c = MikaTheme.colors
     var fieldFocused by remember { mutableStateOf(false) }
@@ -178,8 +197,26 @@ internal fun Composer(
         }
     }
     // 输入框外面的字一变(说完填进来、点了示例),光标放到末尾,接着说或接着打都在后面
+    var pendingCursor by remember { mutableStateOf<Int?>(null) }
     var fieldValue by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    val shownValue = if (fieldValue.text == text) fieldValue else TextFieldValue(text, TextRange(text.length))
+    val shownValue = if (fieldValue.text == text) {
+        fieldValue
+    } else {
+        val cursor = (pendingCursor ?: text.length).coerceIn(0, text.length)
+        TextFieldValue(text, TextRange(cursor))
+    }
+    SideEffect {
+        if (fieldValue.text != text) {
+            fieldValue = shownValue
+            pendingCursor = null
+        }
+    }
+    val activeMention = remember(shownValue.text, shownValue.selection, bots) {
+        if (bots.isEmpty()) null else BotMentionParser.findActiveMention(shownValue.text, shownValue.selection.end)
+    }
+    val mentionMatches = remember(activeMention, bots) {
+        if (activeMention == null) emptyList() else BotMentionParser.filterBots(bots, activeMention.query)
+    }
     Box(
         modifier.fillMaxWidth()
             .pageBackground(c.bg, fade)
@@ -194,6 +231,107 @@ internal fun Composer(
             )
             quote?.let { QuoteChip(it, onRemoveQuote, Modifier.padding(bottom = 6.dp)) }
             MainModelChip(mainModel, busy = busy || working, onClick = onMainModel, modifier = Modifier.padding(bottom = 6.dp))
+            if (selectedBot != null) {
+                Row(
+                    Modifier
+                        .padding(bottom = 6.dp)
+                        .clip(MikaShapes.Pill)
+                        .background(c.accentSoft)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("composer-selected-bot"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        buildString {
+                            append("@").append(selectedBot.name)
+                            val host = selectedBot.hostLabel.ifBlank { selectedBot.hostId }
+                            if (host.isNotBlank()) append(" · ").append(host)
+                        },
+                        style = MikaType.Hint.copy(fontWeight = FontWeight.Medium),
+                        color = c.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (onClearSelectedBot != null) {
+                        Icon(
+                            MikaIcons.Close,
+                            contentDescription = JarvisUiCopy.ACTION_CLOSE,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onClearSelectedBot),
+                            tint = c.accent,
+                        )
+                    }
+                }
+            }
+            if (activeMention != null && mentionMatches.isNotEmpty()) {
+                MikaCard(
+                    Modifier
+                        .padding(bottom = 6.dp)
+                        .testTag("composer-mention-list"),
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp),
+                    ) {
+                        mentionMatches.forEach { bot ->
+                            val online = bot.status.equals("online", ignoreCase = true)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(role = Role.Button) {
+                                        val replacement = BotMentionParser.applyMention(shownValue.text, activeMention, bot)
+                                        if (replacement.text == shownValue.text) {
+                                            val cursor = replacement.cursor.coerceIn(0, replacement.text.length)
+                                            fieldValue = TextFieldValue(replacement.text, TextRange(cursor))
+                                            pendingCursor = null
+                                        } else {
+                                            pendingCursor = replacement.cursor
+                                            onText(replacement.text)
+                                        }
+                                        onSelectMentionBot?.invoke(bot)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("composer-mention-${bot.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .background(if (online) c.ok else c.ink3, CircleShape),
+                                )
+                                Text(
+                                    "@${bot.name}",
+                                    style = MikaType.BodyStrong,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (bot.hostLabel.isNotBlank()) {
+                                    Text(
+                                        bot.hostLabel,
+                                        style = MikaType.Hint,
+                                        color = c.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (bot.isRemoteNode) {
+                                    StatusPill(JarvisUiCopy.DRAWER_NODE_BADGE, PillTone.Neutral)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (attachments.isNotEmpty()) PendingTray(attachments, onRemove, Modifier.padding(bottom = 2.dp))
             if (importing || rejected.isNotEmpty() || overLimit > 0) {
                 Column(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -242,7 +380,7 @@ internal fun Composer(
                         }
                         BasicTextField(
                             shownValue,
-                            { v -> fieldValue = v; if (v.text != text) onText(v.text) },
+                            { v -> pendingCursor = null; fieldValue = v; if (v.text != text) onText(v.text) },
                             Modifier.fillMaxWidth().testTag("composer-field").focusRequester(field)
                                 .alpha(if (converting) 0f else 1f)
                                 .onFocusChanged { fieldFocused = it.isFocused },

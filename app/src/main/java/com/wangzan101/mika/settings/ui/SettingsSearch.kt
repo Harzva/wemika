@@ -43,6 +43,10 @@ internal enum class SettingsRequirement {
     ModelSubPages,
     /** Android 16+ 的实时任务通知。 */
     LiveTaskUpdates,
+    /** 支持微信与主动能力（WeMika 版）。 */
+    Wechat,
+    /** 非 Bot Studio 版才可切换「个人助手设为首屏」。 */
+    NonBotStudio,
 }
 
 /**

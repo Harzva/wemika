@@ -11,11 +11,11 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -46,8 +46,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.lifecycleScope
 import com.wangzan101.mika.BuildConfig
+import com.wangzan101.mika.CurrentEdition
 import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.R
+import com.wangzan101.mika.botstudio.BotStudioSessionPort
+import com.wangzan101.mika.botstudio.ui.PairingLinkAction
+import com.wangzan101.mika.botstudio.ui.PairingLinkNormalizer
 import com.wangzan101.mika.about.Diagnostics
 import com.wangzan101.mika.about.DiagnosticsCollector
 import com.wangzan101.mika.about.MikaLinks
@@ -155,7 +159,7 @@ import com.wangzan101.mika.voice.ui.VoiceCatalogScreen
 import com.wangzan101.mika.voice.ui.VoiceModelScreen
 import com.wangzan101.mika.voice.ui.VoiceServicesScreen
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private lateinit var monitor: SystemStatusMonitor
     internal lateinit var recentsExclusion: RecentsExclusion
         private set
@@ -166,6 +170,7 @@ class MainActivity : ComponentActivity() {
     private var requestedCallStandby by mutableStateOf(false)
     private var openTeach by mutableStateOf(false)
     private var requestedSharedDraft by mutableStateOf<SharedDraftRequest?>(null)
+    private var requestedPairingLink by mutableStateOf<String?>(null)
     private var shareJob: Job? = null
     private var shareSerial = 0L
     private var shareInCurrent = false
@@ -191,12 +196,16 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             (application as MikaApp).chat.cancelPendingSharedDraft()
         }
+        if (CurrentEdition.isBotStudio) {
+            (application as MikaApp).personalSessionPort
+        }
         requestedConversation = intent.getStringExtra(EXTRA_OPEN_CONVERSATION)
         requestedCalls = intent.getBooleanExtra(EXTRA_OPEN_CALLS, false)
         requestedCallHistoryId = intent.getStringExtra(EXTRA_CALL_HISTORY_ID)
         takeVoiceCall(intent)
         takeCallStandby(intent)
         takeTeach(intent)
+        takePairingLink(intent)
         shareInCurrent = savedInstanceState?.getBoolean(STATE_SHARE_IN_CURRENT, false) ?: false
         shareHandled = savedInstanceState?.getBoolean(STATE_SHARE_HANDLED, false) ?: false
         verifiedShareUris = savedInstanceState?.getStringArrayList(STATE_VERIFIED_SHARE_URIS).orEmpty()
@@ -232,6 +241,8 @@ class MainActivity : ComponentActivity() {
                         onTeachOpened = { openTeach = false },
                         requestedCallStandby = requestedCallStandby,
                         onCallStandbyOpened = { requestedCallStandby = false },
+                        pendingPairingLink = requestedPairingLink,
+                        onPairingLinkConsumed = { requestedPairingLink = null },
                     )
                 }
             }
@@ -256,6 +267,7 @@ class MainActivity : ComponentActivity() {
         takeVoiceCall(intent)
         takeCallStandby(intent)
         takeTeach(intent)
+        takePairingLink(intent)
         requestedSharedDraft?.let { app.sharedDrafts.discard(it.draft.attachments) }
         requestedSharedDraft = null
         // 界面已在后台存活时收到分享:放入当前打开的会话,而不是新建会话。
@@ -441,6 +453,18 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(EXTRA_OPEN_CALL_STANDBY)
     }
 
+    private fun takePairingLink(intent: Intent) {
+        if (!CurrentEdition.isBotStudio) return
+        val raw = intent.dataString?.trim().takeIf { !it.isNullOrEmpty() } ?: return
+        if (PairingLinkNormalizer.parse(raw) != null) {
+            requestedPairingLink = raw
+            intent.data = null
+            if (intent.action == Intent.ACTION_VIEW) {
+                intent.action = null
+            }
+        }
+    }
+
     companion object {
         const val EXTRA_OPEN_CONVERSATION = "open_conversation"
         const val EXTRA_OPEN_CALLS = "open_calls"
@@ -515,11 +539,14 @@ private fun MikaRoot(
     onTeachOpened: () -> Unit,
     requestedCallStandby: Boolean = false,
     onCallStandbyOpened: () -> Unit = {},
+    pendingPairingLink: String? = null,
+    onPairingLinkConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var focusedCallHistoryId by remember { mutableStateOf<String?>(null) }
     val personalStart = remember { FeatureFlags.get(context).personalStart() }
     val nav = rememberNavStack(if (personalStart && requestedConversation == null) Route.Personal else Route.Chat)
+    fun resetToChat() = resetNavToChat(nav)
     var filesFromDrawer by rememberSaveable { mutableStateOf(false) }
     var filesConversation by rememberSaveable { mutableStateOf<String?>(null) }
     // 从设置页「重新配对」进来时先回到配对一步
@@ -585,7 +612,7 @@ private fun MikaRoot(
             persona = { com.wangzan101.mika.frontdesk.deskPersona(app) },
             openConversation = { id ->
                 app.chat.openConversation(id)
-                nav.reset()
+                resetToChat()
             },
             // 运行过程压在通话页上面,返回就回到通话页
             openRun = { id ->
@@ -596,7 +623,7 @@ private fun MikaRoot(
             // 通话记录里点一条:到聊天里那一通开头(通话接着通,顶上有「通话中」那条)
             openCallRecord = { id, callId ->
                 app.chat.openConversationAt(id, com.wangzan101.mika.chat.ui.ChatTarget.Call(callId))
-                nav.reset()
+                resetToChat()
             },
             liveRun = { id -> app.taskState.runs.value.firstOrNull { it.conversationId == id }?.runId?.value },
             screens = app.taskState.screenConversations(app.appScope),
@@ -614,12 +641,47 @@ private fun MikaRoot(
     val mirrorScope = rememberCoroutineScope()
     LaunchedEffect(requestedConversation) {
         if (requestedConversation != null) {
-            if (requestedConversation == "personal-main") nav.show(Route.Personal)
-            else {
+            if (requestedConversation == "personal-main") {
+                if (nav.rootRoute == Route.Personal) nav.reset() else nav.show(Route.Personal)
+            } else {
                 app.chat.openConversation(requestedConversation)
-                nav.reset()
+                resetToChat()
             }
             onConversationOpened()
+        }
+    }
+    val botStudioPort = app.personalSessionPort as? BotStudioSessionPort
+    val pairingFlow = remember(botStudioPort) {
+        botStudioPort?.pairingConfig ?: MutableStateFlow(com.wangzan101.mika.botstudio.PairingConfig())
+    }
+    val pairingConfigState by pairingFlow.collectAsState()
+    val resolvedPairingAction = remember(pendingPairingLink, pairingConfigState.paired) {
+        if (!CurrentEdition.isBotStudio) null
+        else PairingLinkNormalizer.resolveForPairingState(pendingPairingLink, pairingConfigState.paired)
+    }
+    val screenPairingLink = when (resolvedPairingAction) {
+        is PairingLinkAction.Pair, is PairingLinkAction.PrefillManual -> pendingPairingLink
+        is PairingLinkAction.ReconnectOnly, null -> null
+    }
+    LaunchedEffect(pendingPairingLink) {
+        val raw = pendingPairingLink ?: return@LaunchedEffect
+        if (!CurrentEdition.isBotStudio) {
+            onPairingLinkConsumed()
+            return@LaunchedEffect
+        }
+        val isPaired = botStudioPort?.pairingConfig?.value?.paired == true
+        when (PairingLinkNormalizer.resolveForPairingState(raw, isPaired)) {
+            is PairingLinkAction.ReconnectOnly -> {
+                nav.reset()
+                botStudioPort?.refresh()
+                onPairingLinkConsumed()
+            }
+            is PairingLinkAction.Pair, is PairingLinkAction.PrefillManual -> {
+                nav.reset()
+            }
+            null -> {
+                onPairingLinkConsumed()
+            }
         }
     }
     LaunchedEffect(requestedCalls, requestedCallHistoryId) {
@@ -645,7 +707,7 @@ private fun MikaRoot(
                 rejected = sharedDraft.rejected,
                 overLimit = sharedDraft.overLimit,
             )
-            if (accepted) nav.reset()
+            if (accepted) resetToChat()
             onSharedDraftOpened(accepted, draft)
         }
     }
@@ -705,6 +767,11 @@ private fun MikaRoot(
         phoneGuideSeen = phoneSetup.guideSeen(),
     )
     fun goOnboarding(step: OnboardingStep?) {
+        if (CurrentEdition.isBotStudio) {
+            onboarding = null
+            nav.reset()
+            return
+        }
         onboarding = step
         when (step) {
             // 上手的每一步都直接放在对话页上面一层,做完回到对话页
@@ -715,7 +782,7 @@ private fun MikaRoot(
         }
     }
     LaunchedEffect(Unit) {
-        if (onboarding == null && requestedConversation == null && nav.current != Route.Personal) {
+        if (!CurrentEdition.isBotStudio && onboarding == null && requestedConversation == null && nav.current != Route.Personal) {
             Onboarding.start(onboardingInputs())?.let(::goOnboarding)
         }
     }
@@ -774,13 +841,16 @@ private fun MikaRoot(
                     Box(Modifier.fillMaxSize().glassSource(updateBackdrop)) {
                         if (route == Route.Personal) PersonalAgentScreen(
                             runtime = app.personal,
-                            voice = app.voice,
+                            voice = (app.personalSessionPort as? BotStudioSessionPort)?.voiceSource ?: app.voice,
                             onOpenDrawer = openDrawer,
-                            onOpenTask = { id -> app.chat.openPersonalTask(id); nav.reset() },
+                            onOpenTask = { id -> app.chat.openPersonalTask(id); resetToChat() },
                             memoryRuntime = memoryRuntime,
                             onModels = { nav.push(Route.Models) },
                             onPickSpeech = { nav.push(Route.SpeechModel) },
                             onOpenVoicePacks = { nav.push(Route.VoicePacks) },
+                            sessionPort = app.personalSessionPort,
+                            pendingPairingLink = screenPairingLink,
+                            onPairingLinkConsumed = onPairingLinkConsumed,
                         ) else ChatScreen(
                             vm = app.chat,
                             check = check,
@@ -918,12 +988,12 @@ private fun MikaRoot(
         Route.Files -> com.wangzan101.mika.ui.components.PlainListTheme { FileLibraryScreen(app.chat, filesConversation, filesFromDrawer, onBack = back, onAdded = { id ->
             app.chat.openConversation(id)
             val opened = app.chat.ui.value.conversationId == id
-            if (opened) nav.reset()
+            if (opened) resetToChat()
             opened
         }, onOpenSource = { id, target ->
             app.chat.openConversationAt(id, target)
             val opened = app.chat.ui.value.conversationId == id
-            if (opened) nav.reset()
+            if (opened) resetToChat()
             opened
         }) }
         Route.Memory -> com.wangzan101.mika.ui.components.PlainListTheme {
@@ -995,7 +1065,7 @@ private fun MikaRoot(
         }
         Route.Plans -> com.wangzan101.mika.ui.components.PlainListTheme { PlansScreen(context, onBack = back, onOpenConversation = {
             app.chat.openConversation(it)
-            nav.reset()
+            resetToChat()
         }) }
         Route.Teach -> TeachScreen(
             app.teach,
@@ -1003,7 +1073,7 @@ private fun MikaRoot(
         )
         Route.Screens -> ScreensScreen(app.taskState, onBack = back, onOpenConversation = {
             app.chat.openConversation(it)
-            nav.reset()
+            resetToChat()
         })
         Route.Calls -> CallSettingsScreen(app.calls, onBack = back, initialHistoryCallId = focusedCallHistoryId,
             openStandbyChecklist = requestedCallStandby, onStandbyChecklistOpened = onCallStandbyOpened,
@@ -1031,7 +1101,7 @@ private fun MikaRoot(
                 updateAvailable = AboutCopy.drawerDot(updateState),
                 reopen = nav.reopenDrawer,
                 onReopened = nav::drawerReopened,
-                onRegularChat = nav::reset,
+                onRegularChat = ::resetToChat,
                 resetKey = nav.resetSerial,
                 onPersonal = { nav.show(Route.Personal) },
                 onPlans = { openFromSidebar(Route.Plans) },
@@ -1055,8 +1125,15 @@ private fun MikaRoot(
         nav.push(if (gate == com.wangzan101.mika.voicecall.ui.VoiceCallGateStage.NeedListenSpeak) Route.CallMode else Route.Calls)
     })
 
-    var showLanguagePrompt by rememberSaveable { mutableStateOf(!AppLanguage.hasPrompted(context)) }
-    if (showLanguagePrompt && onboarding == null) {
+    var showLanguagePrompt by rememberSaveable {
+        mutableStateOf(!CurrentEdition.isBotStudio && !AppLanguage.hasPrompted(context))
+    }
+    if (shouldPromptLanguageOnLaunch(
+            isBotStudio = CurrentEdition.isBotStudio,
+            hasPrompted = !showLanguagePrompt,
+            onboardingActive = onboarding != null,
+        )
+    ) {
         LanguagePromptDialog(
             initial = AppLanguage.current(context),
             onConfirm = { lang ->
@@ -1084,3 +1161,16 @@ private fun com.wangzan101.mika.core.self.SelfScreen.route(): Route = when (this
     com.wangzan101.mika.core.self.SelfScreen.Screens -> Route.Screens
     com.wangzan101.mika.core.self.SelfScreen.About -> Route.About
 }
+
+/** Reset to [Route.Chat] while preserving [Route.Personal] at root in `botStudio` (`[Personal, Chat]`). */
+internal fun resetNavToChat(nav: NavStack) {
+    nav.reset()
+    if (nav.rootRoute != Route.Chat) nav.push(Route.Chat)
+}
+
+/** Suppresses the first-launch WeMika language modal in `botStudio` while preserving `wechat` behavior. */
+internal fun shouldPromptLanguageOnLaunch(
+    isBotStudio: Boolean,
+    hasPrompted: Boolean,
+    onboardingActive: Boolean,
+): Boolean = !isBotStudio && !hasPrompted && !onboardingActive

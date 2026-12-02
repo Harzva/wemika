@@ -198,8 +198,13 @@ fun SettingsScreen(
     val root = remember { shellManager.root }
     val rootState by root.state.collectAsState()
     LaunchedEffect(Unit) { root.refresh() }
-    val wechat = remember { (context.applicationContext as com.wangzan101.mika.MikaApp).wechat }
-    val wechatState by wechat.state.collectAsState()
+    val wechat = remember {
+        if (com.wangzan101.mika.CurrentEdition.supportsWechat) {
+            (context.applicationContext as com.wangzan101.mika.MikaApp).wechat
+        } else null
+    }
+    val wechatState by (wechat?.state
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(WechatConnectionState.NeedsBinding) }).collectAsState()
     val mikaPaused by com.wangzan101.mika.settings.MikaPause.get(context).state.collectAsState()
     val flags = remember { FeatureFlags.get(context) }
     var personalStart by remember { mutableStateOf(flags.personalStart()) }
@@ -280,6 +285,8 @@ fun SettingsScreen(
         if (onOpenMemory != null) add(SettingsRequirement.Memory)
         if (onOpenModelRoute != null) add(SettingsRequirement.ModelSubPages)
         if (status.sdkInt >= 36) add(SettingsRequirement.LiveTaskUpdates)
+        if (com.wangzan101.mika.CurrentEdition.supportsWechat) add(SettingsRequirement.Wechat)
+        if (!com.wangzan101.mika.CurrentEdition.isBotStudio) add(SettingsRequirement.NonBotStudio)
     }
     val openSearchResult: (SettingsDestination) -> Unit = { d ->
         // 每次跳转先丢掉上一次没用掉的定位请求,只有页内条目才发新的
@@ -322,8 +329,10 @@ fun SettingsScreen(
             onBack = onBack, onProblem = onProblem, onOpenModels = onOpenModels,
             onOpenPhoneOps = { page = SettingsPage.PhoneOps },
             onOpenCalls = { page = SettingsPage.Calls },
-            wechatState = wechatState, wechatBound = wechat.store.account() != null,
+            wechatState = wechatState, wechatBound = wechat?.store?.account() != null,
+            showWechat = com.wangzan101.mika.CurrentEdition.supportsWechat,
             onOpenWechat = { page = SettingsPage.Wechat },
+            showProactive = com.wangzan101.mika.CurrentEdition.supportsWechat,
             onOpenProactive = { page = SettingsPage.Proactive },
             onOpenAppAccess = { page = SettingsPage.AppAccess },
             onOpenSmsLogin = { page = SettingsPage.SmsLogin },
@@ -332,7 +341,7 @@ fun SettingsScreen(
             onOpenNotifications = { page = SettingsPage.Notifications },
             language = language, onOpenLanguage = { page = SettingsPage.Language },
             personalStart = personalStart,
-            onPersonalStart = { flags.setPersonalStart(it); personalStart = it },
+            onPersonalStart = if (com.wangzan101.mika.CurrentEdition.isBotStudio) null else ({ flags.setPersonalStart(it); personalStart = it }),
             autoArchiveDays = autoArchiveDays,
             onOpenAutoArchive = { editingAutoArchive = true },
             onOpenMemory = onOpenMemory,
@@ -368,7 +377,7 @@ fun SettingsScreen(
         )
         SettingsPage.AppAccess -> AppAccessScreen(onBack = back)
         SettingsPage.SmsLogin -> SmsLoginSettingsScreen(onBack = back)
-        SettingsPage.Wechat -> WechatSettingsScreen(wechat, onBack = back)
+        SettingsPage.Wechat -> wechat?.let { WechatSettingsScreen(it, onBack = back) } ?: LaunchedEffect(Unit) { back() }
         SettingsPage.PhoneOps -> PhoneOpsScreen(
             status, androidRelease, onProblem,
             onRepair = { onFix(Fix.RepairPhoneHelper) }, onUnpair = { onFix(Fix.UnpairPhoneHelper) }, onBack = back,
@@ -448,7 +457,11 @@ fun SettingsScreen(
             onBack = back,
         )
         SettingsPage.RunStats -> RunStatsScreen(remember { RunStore(context).metrics }, onBack = back)
-        SettingsPage.Proactive -> com.wangzan101.mika.proactive.ProactiveScreen(onBack = back)
+        SettingsPage.Proactive -> if (com.wangzan101.mika.CurrentEdition.supportsWechat) {
+            com.wangzan101.mika.proactive.ProactiveScreen(onBack = back)
+        } else {
+            LaunchedEffect(Unit) { back() }
+        }
         SettingsPage.Backup -> BackupScreen(onBack = back)
         SettingsPage.Pause -> PauseScreen(onBack = back, onFix = ::fix)
     }
@@ -548,7 +561,9 @@ internal fun SettingsContent(
     onOpenCalls: () -> Unit = {},
     wechatState: WechatConnectionState = WechatConnectionState.NeedsBinding,
     wechatBound: Boolean = false,
+    showWechat: Boolean = com.wangzan101.mika.CurrentEdition.supportsWechat,
     onOpenWechat: () -> Unit = {},
+    showProactive: Boolean = com.wangzan101.mika.CurrentEdition.supportsWechat,
     /** 「主动能力」的入口,在「微信」和「任务运行」之间。 */
     onOpenProactive: () -> Unit = {},
     onOpenAppAccess: () -> Unit = {},
@@ -631,11 +646,15 @@ internal fun SettingsContent(
             }
             ListRow(MikaIcons.Clock, stringResource(R.string.drawer_plans), onClick = onOpenPlans) { RowChevron() }
             ListRow(MikaIcons.Paperclip, stringResource(R.string.file_library_title), onClick = onOpenFiles) { RowChevron() }
-            ListRow(MikaIcons.Chats, stringResource(R.string.wechat_title), onClick = onOpenWechat) {
-                WechatEntryStatus(wechatState, wechatBound)
-                RowChevron()
+            if (showWechat) {
+                ListRow(MikaIcons.Chats, stringResource(R.string.wechat_title), onClick = onOpenWechat) {
+                    WechatEntryStatus(wechatState, wechatBound)
+                    RowChevron()
+                }
             }
-            ListRow(MikaIcons.Ripple, stringResource(R.string.proactive_title), onClick = onOpenProactive) { RowChevron() }
+            if (showProactive) {
+                ListRow(MikaIcons.Ripple, stringResource(R.string.proactive_title), onClick = onOpenProactive) { RowChevron() }
+            }
             if (personalStart) {
                 ListRow(MikaIcons.Message, stringResource(R.string.drawer_personal), onClick = onOpenPersonal) { RowChevron() }
             }

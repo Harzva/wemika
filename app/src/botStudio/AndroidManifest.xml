@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <activity android:name=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="openbot" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".wemika.WemikaNoticeListener"
+            tools:node="remove" />
+        <service
+            android:name=".wemika.WemikaPollingService"
+            tools:node="remove" />
+        <service
+            android:name=".wechat.WechatService"
+            tools:node="remove" />
+        <service
+            android:name=".sandbox.SandboxService"
+            tools:node="remove" />
+    </application>
+
+</manifest>

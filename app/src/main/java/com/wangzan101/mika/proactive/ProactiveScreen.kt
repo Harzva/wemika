@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.wangzan101.mika.CurrentEdition
 import com.wangzan101.mika.MikaApp
 import com.wangzan101.mika.R
 import com.wangzan101.mika.cap.phone.PhoneServices
@@ -284,7 +285,7 @@ fun ProactiveScreen(onBack: () -> Unit) {
                 else -> ListRow(null, stringResource(R.string.proactive_status_working, inbox.received))
             }
         }
-        WemikaPollingCard()
+        if (CurrentEdition.supportsWechat) WemikaPollingCard()
         // 值得提醒的入口(胶囊显示不了时从这里进)和两个反馈数
         if (enabled) NoticeHintEntry(runtime.hints.collectAsState().value)
 

@@ -15,6 +15,7 @@ import com.wangzan101.mika.takeover.Takeover
 import com.wangzan101.mika.task.TaskRun
 import com.wangzan101.mika.task.TaskService
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +102,7 @@ class PersonalRuntime(private val app: MikaApp) {
     val error = _error.asStateFlow()
     fun clearError() { _error.value = null }
     val state get() = agent.state
+    private val refreshTrigger = Channel<Unit>(Channel.CONFLATED)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     internal fun phonePreview(conversationIds: List<String>) = app.taskState.runs.flatMapLatest { runs ->
@@ -120,7 +122,9 @@ class PersonalRuntime(private val app: MikaApp) {
         scope.launch {
             while (isActive) {
                 try { refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("PersonalAgent", "task refresh failed", e) }
-                delay(if (state.value.tasks.any { !it.terminal }) 900L else 5000L)
+                withTimeoutOrNull(if (state.value.tasks.any { !it.terminal }) 900L else 5000L) {
+                    refreshTrigger.receive()
+                }
             }
         }
         scope.launch {
@@ -162,6 +166,10 @@ class PersonalRuntime(private val app: MikaApp) {
                 actions.cancel(task.conversationId)
             }.onFailure { _error.value = it }
         }
+    }
+
+    internal fun refreshNow() {
+        refreshTrigger.trySend(Unit)
     }
 
     private fun refresh() {

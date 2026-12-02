@@ -1,5 +1,6 @@
 package com.wangzan101.mika.cap.sandbox
 
+import com.wangzan101.mika.CurrentEdition
 import com.wangzan101.mika.R
 import com.wangzan101.mika.core.workspace.AtomicFiles
 import com.wangzan101.mika.i18n.tr
@@ -33,10 +34,14 @@ enum class InstallStep { Check, Extract, Configure, Skills, Done }
 class SandboxState internal constructor(
     private val dirs: SandboxDirs,
     private val settingsFile: File,
+    private val supportedByEdition: Boolean = true,
     private val abis: () -> List<String>,
 ) {
     constructor(context: Context) : this(
-        SandboxDirs(context), File(context.filesDir, "sandbox-settings.json"), { Build.SUPPORTED_ABIS.toList() },
+        SandboxDirs(context),
+        File(context.filesDir, "sandbox-settings.json"),
+        CurrentEdition.supportsBundledSandbox,
+        { Build.SUPPORTED_ABIS.toList() },
     )
 
     private val recordFile get() = File(dirs.root, "state.json")
@@ -114,7 +119,7 @@ class SandboxState internal constructor(
     fun refresh() { _status.value = read() }
 
     private fun read(): SandboxStatus {
-        if ("arm64-v8a" !in abis()) return SandboxStatus.Unsupported(tr(R.string.install_unsupported))
+        if (!supportedByEdition || "arm64-v8a" !in abis()) return SandboxStatus.Unsupported(tr(R.string.install_unsupported))
         installing?.let { return it }
         val r = record()
         val step = r["completedStep"]?.jsonPrimitive?.contentOrNull

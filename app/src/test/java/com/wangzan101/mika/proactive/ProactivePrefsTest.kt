@@ -1,5 +1,6 @@
 package com.wangzan101.mika.proactive
 
+import com.wangzan101.mika.CurrentEdition
 import com.wangzan101.mika.core.proactive.NoticeDedup
 import com.wangzan101.mika.core.proactive.NoticeRecord
 import com.wangzan101.mika.settings.FeatureFlags
@@ -15,7 +16,7 @@ class ProactivePrefsTest {
         val prefs = FeatureFlagsCapsuleTest.MemoryPrefs()
         assertFalse(FeatureFlags(prefs).proactive())
         FeatureFlags(prefs).setProactive(true)
-        assertEquals(true, FeatureFlags(prefs).proactive())
+        assertEquals(CurrentEdition.supportsWechat, FeatureFlags(prefs).proactive())
     }
 
     @Test fun timesAndDedupSurvive() {

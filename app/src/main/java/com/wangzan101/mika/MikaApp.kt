@@ -10,12 +10,10 @@ import com.wangzan101.mika.cap.phone.PhoneServices
 import com.wangzan101.mika.cap.sandbox.AndroidSandbox
 import com.wangzan101.mika.cap.sandbox.AttachmentLimits
 import com.wangzan101.mika.cap.sandbox.Attachments
-import com.wangzan101.mika.cap.sandbox.RuntimePreparer
 import com.wangzan101.mika.cap.sandbox.SandboxDirs
 import com.wangzan101.mika.cap.sandbox.SandboxOwner
 import com.wangzan101.mika.cap.sandbox.SandboxState
 import com.wangzan101.mika.cap.sandbox.ShareExporter
-import com.wangzan101.mika.cap.sandbox.SkillsSync
 import com.wangzan101.mika.cap.sandbox.WorkspaceKey
 import com.wangzan101.mika.cap.web.SiteRegistry
 import com.wangzan101.mika.cap.web.WebFiles
@@ -96,6 +94,9 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
     /** 比页面长寿的作用域:页面销毁后仍要跑完的收尾(如通话转写写回)放这里。 */
     val appScope: CoroutineScope get() = scope
 
+    /** 当前构建版本(WeMika vs Bot Studio)的隔离运行时钩子。 */
+    val edition: EditionRuntime by lazy { CurrentEdition.createRuntime(this) }
+
     /** 手机能力的服务:内置助手、共用的 shell 连接、配对、「去设置」提示。 */
     override val phone: PhoneServices by lazy { PhoneServices(this) }
 
@@ -106,7 +107,7 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
     val resources = ResourceScheduler()
     val detailedTraces by lazy { DetailedTraces(this) }
 
-    val remoteTasks by lazy { RemoteTaskHub(this, onTaskEnded = { task, end -> wemika.onRemoteTaskEnded(task, end) }) }
+    val remoteTasks by lazy { RemoteTaskHub(this, onTaskEnded = { task, end -> edition.onRemoteTaskEnded(task, end) }) }
     internal fun workflowInterrupted(attemptId: String) {
         scope.launch(Dispatchers.IO) { workflows.complete(attemptId, false, "", "interrupted") }
     }
@@ -173,7 +174,7 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
         val history = com.wangzan101.mika.task.PhoneHistory(conversations, com.wangzan101.mika.record.RunStore(this), detailedTraces.store,
             allowed = { settings.historyEnabled.value }, live = { remoteTasks.list(100) })
         val runtimeRef = java.util.concurrent.atomic.AtomicReference<com.wangzan101.mika.mcp.McpRuntime?>(null)
-        val bridge = wemika.bridgePort(packageName) {
+        val bridge = edition.wemikaBridgePort(packageName) {
             val port = settings.port
             val lanAddresses = com.wangzan101.mika.mcp.McpRuntime.addresses()
             val relayConfig = relaySettings.config.value
@@ -302,7 +303,7 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
         }
         val local = localChannel(scheduled = false)
         val labels = com.wangzan101.mika.ui.ToolLabels(com.wangzan101.mika.core.assembly.knownTools())
-        RunRecovery(runStore, outbox, { id -> if (id == LocalChannel.ID) local else wechat.channelFor(id) }, object : TriggerOutcomes {
+        RunRecovery(runStore, outbox, { id -> if (id == LocalChannel.ID) local else edition.channelFor(id) }, object : TriggerOutcomes {
             override fun interrupted(key: String, reason: String) = TriggerRuntime.interrupted(app, key, reason)
             override fun delivered(key: String) = TriggerRuntime.delivered(app, key)
             override fun actionFailed(key: String, reason: String) = TriggerRuntime.actionFailed(app, key, reason)
@@ -449,6 +450,14 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
 
     /** 长期个人主会话与其独立任务，由进程持有。 */
     val personal by lazy { com.wangzan101.mika.personal.PersonalRuntime(this) }
+
+    val localPersonalPort: com.wangzan101.mika.core.personal.PersonalSessionPort by lazy {
+        com.wangzan101.mika.personal.LocalPersonalSessionPort(personal, appScope)
+    }
+
+    val personalSessionPort: com.wangzan101.mika.core.personal.PersonalSessionPort by lazy {
+        edition.createPersonalSessionPort(this, localPersonalPort)
+    }
 
     /** Mika 自己的界面此刻看不看得见。 */
     val foreground = AppForeground()
@@ -783,8 +792,8 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
         // 上次进程被杀时没结束的运行:现在就标为中断并告知,不等任务服务起来
         if (!quit) runRecovery.recover().let { if (it.isNotEmpty()) Log.w("MikaTask", "${it.size} runs interrupted by process restart") }
         // 用户已绑定并打开微信渠道时恢复监听；完全退出期间由各运行入口统一拒绝补起
-        wechat.ensureRunning()
-        if (flags.proactive()) proactive.start(paused = quit)
+        edition.onCreate(quit)
+        if (com.wangzan101.mika.CurrentEdition.supportsWechat && flags.proactive()) proactive.start(paused = quit)
         // 先对一下设备时区;退出期间不排闹钟,重新打开时再补排
         if (!quit) scope.launch(Dispatchers.IO) { runCatching { TriggerRuntime.syncTimeZone(this@MikaApp); TriggerRuntime.rearm(this@MikaApp) } }
         // 自动归档:太久没新消息的对话收进归档(设置里开着才跑);退出期间等下次打开再补
@@ -810,14 +819,11 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
         scope.launch(Dispatchers.IO) { runCatching { java.io.File(cacheDir, com.wangzan101.mika.media.AndroidVideoGenerationPort.CACHE_DIR).deleteRecursively() } }
         // 更新已经装上后,关于页下好的安装包
         scope.launch(Dispatchers.IO) { runCatching { apkUpdater.dropInstalled() } }
-        // 运行环境没准备好(首次启动、Mika 升级后)就在后台准备,不联网、对用户不可见
-        if (!quit) RuntimePreparer.ensure(this)
         // 沙箱就绪(启动时已就绪,或刚装好)就把技能目录核对一次:App 更新带来的脚本马上能用
-        scope.launch {
-            SandboxState.get(this@MikaApp).status.first { it is SandboxStatus.Ready }
-            val state = SandboxState.get(this@MikaApp)
-            runCatching { SkillsSync.sync(SandboxDirs(this@MikaApp)) { state.status.value is SandboxStatus.Ready } }
-        }
+        edition.syncSkillsWhenReady(
+            sandboxReady = { SandboxState.get(this@MikaApp).status.first { it is SandboxStatus.Ready } },
+            isReady = { SandboxState.get(this@MikaApp).status.value is SandboxStatus.Ready },
+        )
     }
 
     /**
@@ -857,11 +863,10 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
     /** 用户重新打开 Mika:补上退出时略过的启动工作(见 [com.wangzan101.mika.MikaQuit])。 */
     fun resumeAfterQuit() {
         runRecovery.recover()
-        RuntimePreparer.ensure(this)
         autoArchiveNow()
         mcp.ensureRunning()
-        wechat.ensureRunning()
-        if (FeatureFlags.get(this).proactive()) proactive.start(paused = false)
+        edition.resumeAfterQuit()
+        if (com.wangzan101.mika.CurrentEdition.supportsWechat && FeatureFlags.get(this).proactive()) proactive.start(paused = false)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 TriggerRuntime.syncTimeZone(this@MikaApp)

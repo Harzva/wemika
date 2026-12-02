@@ -21,7 +21,6 @@ import com.wangzan101.mika.core.run.Attendance
 import com.wangzan101.mika.core.cap.sandbox.FolderFileImporter
 import com.wangzan101.mika.core.cap.wechat.explicitWechatOwnerRequest
 import com.wangzan101.mika.core.cap.wemika.WEMIKA_MONITOR_CONVERSATION
-import com.wangzan101.mika.wechat.AndroidWechatOwnerPort
 import com.wangzan101.mika.core.run.ChildAgentRunner
 import com.wangzan101.mika.core.screen.vision.VisionService
 import com.wangzan101.mika.record.RunStore
@@ -206,9 +205,9 @@ internal suspend fun TaskRun.assembleTools(a: RunAssembly, m: RunModels, ph: Run
         } else null,
         // 机主结果推送:只给用户明说「发我微信」的手机 UI 主任务;绑定快照、复查与同文幂等都在发送器一侧
         wechatOwner = if (provenance.origin == RunOrigin.Ui && !conditionCheck && explicitWechatOwnerRequest(goal)) {
-            AndroidWechatOwnerPort(service.application as MikaApp, key)
+            (service.application as MikaApp).edition.wechatOwnerPort(service.application as MikaApp, key)
         } else null,
-        wemikaDomain = (service.application as MikaApp).wemika.domain,
+        wemikaDomain = (service.application as MikaApp).edition.wemikaDomainOrNull(),
         mcpServers = mcpEndpoints(),
         // 仅用户明确配置并启用时提供通用搜索;否则继续用浏览器搜索。
         webSearch = com.wangzan101.mika.settings.WebSearchSettings.get(service).service(),
