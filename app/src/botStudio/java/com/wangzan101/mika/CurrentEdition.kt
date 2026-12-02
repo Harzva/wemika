@@ -4,6 +4,7 @@ import android.content.Context
 import com.wangzan101.mika.botstudio.AndroidBiometricPromptDelegate
 import com.wangzan101.mika.botstudio.BotStudioActivityTracker
 import com.wangzan101.mika.botstudio.BotStudioSessionPort
+import com.wangzan101.mika.botstudio.ReverseMcpBridge
 import com.wangzan101.mika.core.agent.TaskState
 import com.wangzan101.mika.core.cap.wechat.WechatOwnerPort
 import com.wangzan101.mika.core.cap.wemika.WemikaDomain
@@ -92,6 +93,16 @@ internal class BotStudioEditionRuntime(
             },
             biometricDelegate = biometricDelegate,
             scope = app.appScope,
+            onPhoneBotLocalStop = {
+                runCatching {
+                    val scoped = app.remoteTasks.scope(ReverseMcpBridge.REVERSE_MCP_OWNER)
+                    scoped.list(50).forEach { task ->
+                        if (task.state !is TaskState.Terminal) {
+                            scoped.cancel(task.id)
+                        }
+                    }
+                }
+            },
         ).also { port ->
             activeSessionPort = port
             port.connectIfPaired()

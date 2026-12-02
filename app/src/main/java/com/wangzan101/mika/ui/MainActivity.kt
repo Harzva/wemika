@@ -851,6 +851,9 @@ private fun MikaRoot(
                             sessionPort = app.personalSessionPort,
                             pendingPairingLink = screenPairingLink,
                             onPairingLinkConsumed = onPairingLinkConsumed,
+                            systemStatus = status,
+                            onOpenAccessibility = { onFix(Fix.OpenAccessibility) },
+                            onOpenPhoneSetup = { onFix(Fix.OpenPhoneSetup) },
                         ) else ChatScreen(
                             vm = app.chat,
                             check = check,

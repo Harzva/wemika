@@ -63,6 +63,7 @@ class JarvisWsClient(
     private val clock: () -> Long = System::currentTimeMillis,
     private val reconnectDelay: suspend (Long) -> Unit = { delay(it) },
     private val e2eeKeyPairFactory: () -> KeyPair = { E2eeCrypto.generateP256KeyPair() },
+    private val reverseMcpStateProvider: (PairingCredentials) -> Boolean = { it.effectivePhoneBotActive },
 ) {
     interface Listener {
         fun onHelloAck(ack: HelloAckPayload) {}
@@ -99,6 +100,20 @@ class JarvisWsClient(
     private var activeSession: Session? = null
     private var activeCredsKey: String? = null
     private var lastCredentials: PairingCredentials? = null
+    @Volatile private var reverseMcpStateProviderOverride: ((PairingCredentials) -> Boolean)? = null
+
+    internal fun setReverseMcpStateProvider(provider: (PairingCredentials) -> Boolean) {
+        reverseMcpStateProviderOverride = provider
+    }
+
+    fun updateCredentials(credentials: PairingCredentials) {
+        val key = "${credentials.origin}\n${credentials.deviceId}\n${credentials.bearerToken}"
+        synchronized(controlLock) {
+            if (activeCredsKey == key) {
+                lastCredentials = credentials
+            }
+        }
+    }
 
     fun addListener(listener: Listener) {
         listeners.addIfAbsent(listener)
@@ -150,6 +165,22 @@ class JarvisWsClient(
         val session = synchronized(controlLock) { activeSession } ?: return false
         if (session.closed) return false
         return session.sendHello()
+    }
+
+    fun sendRoleUpdate(phoneBotEnabled: Boolean): Boolean {
+        val session = synchronized(controlLock) { activeSession } ?: return false
+        if (session.closed) return false
+        val payload = ControlRoleUpdatePayload(
+            phonebot_enabled = phoneBotEnabled,
+            package_name = packageName,
+            default_port = defaultMcpPort,
+        )
+        return enqueue(
+            stream = JarvisProtocol.STREAM_CONTROL,
+            type = "control.role_update",
+            payload = JarvisProtocol.encodePayload(payload),
+            priority = JarvisProtocol.PRIORITY_P0,
+        )
     }
 
     fun enqueue(
@@ -370,6 +401,10 @@ class JarvisWsClient(
         }
 
         fun sendHello(): Boolean {
+            val activeCreds = synchronized(controlLock) {
+                lastCredentials?.takeIf { activeCredsKey == key }
+            } ?: credentials
+            val revEnabled = (reverseMcpStateProviderOverride ?: reverseMcpStateProvider).invoke(activeCreds)
             val e2eeHello = if (enableE2ee && ephemeralKeyPair != null && clientSalt != null) {
                 E2eeHelloDto(
                     enabled = true,
@@ -380,12 +415,13 @@ class JarvisWsClient(
                 E2eeHelloDto(enabled = false)
             }
             val helloPayload = ControlHelloPayload(
-                device_id = credentials.deviceId,
+                device_id = activeCreds.deviceId,
                 last_session_epoch = _sessionEpoch.value.takeIf { it > 0L },
                 last_seq_id = _lastSeqId.value.takeIf { it > 0L },
-                capabilities = JarvisProtocol.CAPABILITIES,
+                role = activeCreds.role.wire,
+                capabilities = JarvisProtocol.capabilitiesFor(revEnabled),
                 reverse_mcp = ReverseMcpCapabilityDto(
-                    enabled = true,
+                    enabled = revEnabled,
                     package_name = packageName,
                     default_port = defaultMcpPort,
                 ),

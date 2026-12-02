@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.wangzan101.mika.R
 import com.wangzan101.mika.botstudio.BotStudioSessionPort
 import com.wangzan101.mika.botstudio.PairingConfig
+import com.wangzan101.mika.botstudio.PairingRole
 import com.wangzan101.mika.botstudio.ui.BotMentionParser
 import com.wangzan101.mika.botstudio.ui.JarvisBotDrawerSheet
 import com.wangzan101.mika.botstudio.ui.JarvisPairingDialog
@@ -111,6 +112,8 @@ import com.wangzan101.mika.memory.ui.MemoryEntries
 import com.wangzan101.mika.memory.ui.MemoryMessage
 import com.wangzan101.mika.memory.ui.Row
 import com.wangzan101.mika.memory.ui.rememberMemoryViewModel
+import com.wangzan101.mika.settings.AccessibilityState
+import com.wangzan101.mika.settings.SystemStatus
 import com.wangzan101.mika.settings.ui.models.Page
 import com.wangzan101.mika.skills.ui.SkillsSection
 import com.wangzan101.mika.ui.MarkdownModel
@@ -150,6 +153,9 @@ fun PersonalAgentScreen(
     sessionPort: PersonalSessionPort? = null,
     pendingPairingLink: String? = null,
     onPairingLinkConsumed: () -> Unit = {},
+    systemStatus: SystemStatus? = null,
+    onOpenAccessibility: () -> Unit = {},
+    onOpenPhoneSetup: () -> Unit = {},
 ) {
     val effectivePort = sessionPort ?: remember(runtime) { LocalPersonalSessionPort(runtime) }
     val sessionState by effectivePort.state.collectAsState()
@@ -157,6 +163,9 @@ fun PersonalAgentScreen(
     val isJarvisRemote = botStudioPort != null && !sessionState.isLocalIsolatedMode
     val pairingFlow = remember(botStudioPort) { botStudioPort?.pairingConfig ?: MutableStateFlow(PairingConfig()) }
     val pairingConfig by pairingFlow.collectAsState()
+    val phoneControlReady = remember(systemStatus) {
+        JarvisUiStateMapper.isPhoneControlReady(systemStatus)
+    }
     val actionError by runtime.error.collectAsState()
     val c = MikaTheme.colors
     val reduceMotion = MikaTheme.reduceMotion
@@ -296,6 +305,17 @@ fun PersonalAgentScreen(
                 onEmergencyStop = {
                     scope.launch { effectivePort.emergencyStop(null) }
                 },
+                phoneControlReady = phoneControlReady,
+                onTogglePhoneBot = { targetEnabled ->
+                    if (!targetEnabled) {
+                        botStudioPort.setPhoneBotEnabled(false)
+                    } else if (!pairingConfig.desktopPhoneBotAllowed || !phoneControlReady) {
+                        pairingDialogLink = null
+                        showPairingDialog = true
+                    } else {
+                        botStudioPort.setPhoneBotEnabled(true)
+                    }
+                },
             )
             if (pipExpanded) {
                 JarvisPipPanel(
@@ -338,6 +358,15 @@ fun PersonalAgentScreen(
                     dismissedUnknownKey = JarvisUiStateMapper.unknownOutcomeDismissKey(sessionState)
                     effectivePort.clearError()
                 },
+                pairingConfig = pairingConfig,
+                phoneControlReady = phoneControlReady,
+                onOpenPhonePermissions = {
+                    if (systemStatus?.accessibility != AccessibilityState.On) {
+                        onOpenAccessibility()
+                    } else {
+                        onOpenPhoneSetup()
+                    }
+                },
             )
         } else {
             PersonalHeader(
@@ -354,15 +383,24 @@ fun PersonalAgentScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (messages.isEmpty()) item("welcome") {
                     if (isJarvisRemote) {
+                        val isPhoneBotOnly = pairingConfig.paired && pairingConfig.role == PairingRole.PhoneBot
                         Column(Modifier.fillMaxWidth().padding(top = 48.dp, bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                if (pairingConfig.paired) JarvisUiCopy.WELCOME_READY_TITLE else JarvisUiCopy.WELCOME_UNPAIRED_TITLE,
+                                when {
+                                    !pairingConfig.paired -> JarvisUiCopy.WELCOME_UNPAIRED_TITLE
+                                    isPhoneBotOnly -> JarvisUiCopy.WELCOME_PHONEBOT_TITLE
+                                    else -> JarvisUiCopy.WELCOME_READY_TITLE
+                                },
                                 style = MikaType.LargeTitle,
                                 color = c.ink,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                if (pairingConfig.paired) JarvisUiCopy.WELCOME_READY_BODY else JarvisUiCopy.WELCOME_UNPAIRED_BODY,
+                                when {
+                                    !pairingConfig.paired -> JarvisUiCopy.WELCOME_UNPAIRED_BODY
+                                    isPhoneBotOnly -> JarvisUiCopy.WELCOME_PHONEBOT_BODY
+                                    else -> JarvisUiCopy.WELCOME_READY_BODY
+                                },
                                 Modifier.padding(top = 12.dp),
                                 color = c.ink2,
                                 style = MikaType.Body,
@@ -541,6 +579,9 @@ fun PersonalAgentScreen(
                 showPairingDialog = false
                 pairingDialogLink = null
             },
+            systemStatus = systemStatus,
+            onOpenAccessibility = onOpenAccessibility,
+            onOpenPhoneSetup = onOpenPhoneSetup,
         )
     }
     val actionErrorText = if (botStudioPort == null || sessionState.isLocalIsolatedMode) {

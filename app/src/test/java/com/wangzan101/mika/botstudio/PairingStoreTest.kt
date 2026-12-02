@@ -112,6 +112,12 @@ class PairingStoreTest {
             assertEquals("bot-main", creds.primaryBotId)
             assertEquals(4L, creds.sessionEpoch)
             assertEquals(tls.spkiPin, creds.spkiPin)
+            assertEquals(PairingRole.Client, creds.role)
+            assertFalse(creds.phoneBotEnabled)
+            assertFalse(creds.desktopPhoneBotAllowed)
+            assertFalse(creds.effectivePhoneBotActive)
+            assertFalse("reverse-mcp.v1" in creds.capabilities)
+            assertEquals("client", reqJson.role)
             assertTrue(store.config.value.paired)
 
             // Verify encrypted file on disk does NOT contain plaintext bearer token or any API keys.
@@ -292,6 +298,159 @@ class PairingStoreTest {
             assertFalse(store.config.value.paired)
         } finally {
             noSanServer.shutdown()
+        }
+    }
+
+    @Test
+    fun parsesRolesFailClosedAndDecodesLegacyCredentialsWithoutRoleFields() {
+        val encodedPin = URLEncoder.encode(samplePin, "UTF-8")
+        val baseOrigin = URLEncoder.encode("https://192.168.1.42:8443", "UTF-8")
+
+        assertEquals(
+            PairingRole.Client,
+            PairingStore.parsePairingTarget("openbot://pair?url=$baseOrigin&token=$sampleToken").role,
+        )
+        assertEquals(
+            PairingRole.Client,
+            PairingStore.parsePairingTarget("openbot://pair?url=$baseOrigin&token=$sampleToken&role=unknown_superadmin").role,
+        )
+        assertEquals(
+            PairingRole.PhoneBot,
+            PairingStore.parsePairingTarget("openbot://pair?url=$baseOrigin&token=$sampleToken&spki=$encodedPin&role=phonebot").role,
+        )
+        assertEquals(
+            PairingRole.Dual,
+            PairingStore.parsePairingTarget("https://100.64.12.34:39281/phone/#pair=$sampleToken&spki=$encodedPin&role=dual").role,
+        )
+
+        // Legacy JSON persisted before Dual-Mode QR fields existed MUST decode Fail-Closed as Client.
+        val legacyJson = """
+            {
+              "origin": "https://192.168.1.42:8443",
+              "hostLabel": "192.168.1.42:8443",
+              "deviceId": "device_legacy",
+              "bearerToken": "device_${"aa".repeat(32)}",
+              "expiresAt": 1999999999000
+            }
+        """.trimIndent()
+        val decoded = JarvisProtocol.decode<PairingCredentials>(legacyJson)
+        assertEquals(PairingRole.Client, decoded.role)
+        assertFalse(decoded.phoneBotEnabled)
+        assertFalse(decoded.desktopPhoneBotAllowed)
+        assertFalse(decoded.effectivePhoneBotActive)
+    }
+
+    @Test
+    fun enforcesMonotonicRoleNarrowingAndTwoKeyPhoneBotPersistence() = runTest {
+        val (server, tls) = BotStudioTestSupport.startTlsMockServer(tempFolder.newFolder("tls_roles"))
+        try {
+            val store = PairingStore(
+                dir = tempFolder.newFolder("pairing_roles"),
+                cipher = BotStudioTestSupport.memoryAesCipher(),
+                keyBackend = SoftwareDeviceKeyBackend(),
+            )
+            val encodedPin = URLEncoder.encode(tls.spkiPin, "UTF-8")
+            val originEnc = URLEncoder.encode("https://127.0.0.1:${server.port}", "UTF-8")
+
+            // 1. Client QR cannot escalate locally to PhoneBot or Dual (zero HTTP calls).
+            val clientEscalation = runCatching {
+                store.pair(
+                    "openbot://pair?url=$originEnc&token=$sampleToken&spki=$encodedPin&role=client",
+                    selectedRole = PairingRole.Dual,
+                )
+            }.exceptionOrNull()
+            assertTrue(clientEscalation is PairingException && clientEscalation.code == "PAIR_ROLE_ESCALATION_FORBIDDEN")
+            assertEquals(0, server.requestCount)
+
+            // 2. PhoneBot QR cannot escalate locally to Client or Dual (zero HTTP calls).
+            val pbEscalation = runCatching {
+                store.pair(
+                    "openbot://pair?url=$originEnc&token=$sampleToken&spki=$encodedPin&role=phonebot",
+                    selectedRole = PairingRole.Client,
+                )
+            }.exceptionOrNull()
+            assertTrue(pbEscalation is PairingException && pbEscalation.code == "PAIR_ROLE_ESCALATION_FORBIDDEN")
+            assertEquals(0, server.requestCount)
+
+            // 3. PhoneBot QR with Pair & Enable Later (enablePhoneBot = false) -> desktopAllowed=true, phoneBotEnabled=false
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "ok": true,
+                      "deviceId": "device_pb_1",
+                      "bearerToken": "device_${"11".repeat(32)}",
+                      "expiresAt": 1999999999000,
+                      "spkiPin": "${tls.spkiPin}",
+                      "sessionEpoch": 2,
+                      "role": "phonebot",
+                      "clientEnabled": false,
+                      "phoneBotEnabled": true,
+                      "capabilities": ["jarvis.v1", "reverse-mcp.v1"]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val pbCreds = store.pair(
+                "openbot://pair?url=$originEnc&token=$sampleToken&spki=$encodedPin&role=phonebot",
+                deviceName = "PhoneBot Node",
+                selectedRole = PairingRole.PhoneBot,
+                enablePhoneBot = false,
+            )
+            val pbReq = JarvisProtocol.decode<PairExchangeRequest>(server.takeRequest().body.readUtf8())
+            assertEquals("phonebot", pbReq.role)
+            assertEquals(PairingRole.PhoneBot, pbCreds.role)
+            assertTrue(pbCreds.desktopPhoneBotAllowed)
+            assertFalse(pbCreds.phoneBotEnabled)
+            assertFalse(pbCreds.effectivePhoneBotActive)
+            assertNull(pbCreds.primaryBotId)
+
+            // Toggling PhoneBot ON locally activates effectivePhoneBotActive without re-pairing.
+            val toggledOn = store.updatePhoneBotEnabled(true)
+            assertNotNull(toggledOn)
+            assertTrue(toggledOn!!.effectivePhoneBotActive)
+            assertTrue(store.config.value.effectivePhoneBotActive)
+
+            // Desktop revocation updates desktopPhoneBotAllowed=false while preserving phoneBotEnabled=true.
+            val revoked = store.updateDesktopPhoneBotState(PairingRole.PhoneBot, desktopAllowed = false)
+            assertNotNull(revoked)
+            assertTrue(revoked!!.phoneBotEnabled)
+            assertFalse(revoked.desktopPhoneBotAllowed)
+            assertFalse(revoked.effectivePhoneBotActive)
+            assertFalse("reverse-mcp.v1" in revoked.capabilities)
+
+            // 4. Dual QR downgraded to Client sends role="client" and blocks updatePhoneBotEnabled(true).
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "ok": true,
+                      "deviceId": "device_dual_down",
+                      "bearerToken": "device_${"22".repeat(32)}",
+                      "expiresAt": 1999999999000,
+                      "spkiPin": "${tls.spkiPin}",
+                      "sessionEpoch": 3,
+                      "primaryBotId": "bot-main",
+                      "role": "client",
+                      "clientEnabled": true,
+                      "phoneBotEnabled": false,
+                      "capabilities": ["jarvis.v1", "a2ui.cas.v1"]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val downCreds = store.pair(
+                "https://127.0.0.1:${server.port}/phone/#pair=$sampleToken&spki=$encodedPin&role=dual",
+                selectedRole = PairingRole.Client,
+                enablePhoneBot = false,
+            )
+            val downReq = JarvisProtocol.decode<PairExchangeRequest>(server.takeRequest().body.readUtf8())
+            assertEquals("client", downReq.role)
+            assertEquals(PairingRole.Client, downCreds.role)
+            assertFalse(downCreds.effectivePhoneBotActive)
+            assertNull("Client role must reject updatePhoneBotEnabled(true)", store.updatePhoneBotEnabled(true))
+        } finally {
+            server.shutdown()
         }
     }
 }

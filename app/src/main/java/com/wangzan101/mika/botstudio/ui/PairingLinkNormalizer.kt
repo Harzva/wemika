@@ -6,7 +6,11 @@ import java.net.URLEncoder
 
 /** Normalized result for incoming `openbot://pair`, `openbot://connect`, and `#pair=` links. */
 sealed interface PairingLinkAction {
-    data class Pair(val normalizedUri: String, val originHint: String? = null) : PairingLinkAction
+    data class Pair(
+        val normalizedUri: String,
+        val originHint: String? = null,
+        val roleHint: String? = null,
+    ) : PairingLinkAction
     data class ReconnectOnly(val rawUri: String, val originHint: String? = null) : PairingLinkAction
     data class PrefillManual(val originHint: String) : PairingLinkAction
 }
@@ -34,19 +38,26 @@ object PairingLinkNormalizer {
             val originHint = (query["url"] ?: query["origin"] ?: query["host"] ?: fragment["url"] ?: fragment["origin"])
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
+            val roleHint = (query["role"] ?: fragment["role"])?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
             if (host == "pair") {
-                if (token.isNotEmpty() && originHint != null && (query["token"].isNullOrBlank() || query["url"].isNullOrBlank())) {
+                val needsRewrite = token.isNotEmpty() && originHint != null && (
+                    query["token"].isNullOrBlank() ||
+                        query["url"].isNullOrBlank() ||
+                        (query["role"].isNullOrBlank() && !fragment["role"].isNullOrBlank())
+                )
+                if (needsRewrite) {
                     val rewritten = buildPairUri(
                         origin = originHint,
                         token = token,
                         spki = query["spki"] ?: query["spkiPin"] ?: fragment["spki"] ?: fragment["spkiPin"],
                         caSpki = query["ca_spki"] ?: query["caSpkiPin"] ?: fragment["ca_spki"] ?: fragment["caSpkiPin"],
                         relay = query["relay"] ?: fragment["relay"],
+                        role = roleHint,
                     )
-                    return PairingLinkAction.Pair(rewritten, originHint)
+                    return PairingLinkAction.Pair(rewritten, originHint, roleHint)
                 }
-                return PairingLinkAction.Pair(raw, originHint)
+                return PairingLinkAction.Pair(raw, originHint, roleHint)
             }
 
             // host == "connect"
@@ -57,8 +68,9 @@ object PairingLinkNormalizer {
                     spki = query["spki"] ?: query["spkiPin"] ?: fragment["spki"] ?: fragment["spkiPin"],
                     caSpki = query["ca_spki"] ?: query["caSpkiPin"] ?: fragment["ca_spki"] ?: fragment["caSpkiPin"],
                     relay = query["relay"] ?: fragment["relay"],
+                    role = roleHint,
                 )
-                PairingLinkAction.Pair(rewritten, originHint)
+                PairingLinkAction.Pair(rewritten, originHint, roleHint)
             } else {
                 PairingLinkAction.ReconnectOnly(raw, originHint)
             }
@@ -77,7 +89,8 @@ object PairingLinkNormalizer {
                 val portPart = if (uri.port > 0) ":${uri.port}" else ""
                 "$scheme://$h$portPart"
             }.getOrNull()
-            return PairingLinkAction.Pair(raw, originHint)
+            val roleHint = (fragment["role"] ?: query["role"])?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            return PairingLinkAction.Pair(raw, originHint, roleHint)
         }
 
         return null
@@ -113,6 +126,7 @@ object PairingLinkNormalizer {
         spki: String? = null,
         caSpki: String? = null,
         relay: String? = null,
+        role: String? = null,
     ): String {
         val params = buildList {
             add("url=${encode(origin)}")
@@ -120,6 +134,7 @@ object PairingLinkNormalizer {
             spki?.trim()?.takeIf { it.isNotEmpty() }?.let { add("spki=${encode(it)}") }
             caSpki?.trim()?.takeIf { it.isNotEmpty() }?.let { add("ca_spki=${encode(it)}") }
             relay?.trim()?.takeIf { it.isNotEmpty() }?.let { add("relay=${encode(it)}") }
+            role?.trim()?.takeIf { it.isNotEmpty() }?.let { add("role=${encode(it)}") }
         }
         return "openbot://pair?${params.joinToString("&")}"
     }

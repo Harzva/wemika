@@ -3,12 +3,16 @@ package com.wangzan101.mika.botstudio
 import com.wangzan101.mika.botstudio.ui.JarvisHealthBadge
 import com.wangzan101.mika.botstudio.ui.JarvisUiCopy
 import com.wangzan101.mika.botstudio.ui.JarvisUiStateMapper
+import com.wangzan101.mika.botstudio.ui.PhoneBotBadgeState
+import com.wangzan101.mika.core.device.shell.BuiltinShellStatus
 import com.wangzan101.mika.core.frontdesk.DeskTaskPhase
 import com.wangzan101.mika.core.personal.A2uiApprovalRequest
 import com.wangzan101.mika.core.personal.BotRosterEntry
 import com.wangzan101.mika.core.personal.ConnectionState
 import com.wangzan101.mika.core.personal.PersonalSessionState
 import com.wangzan101.mika.core.personal.PersonalTask
+import com.wangzan101.mika.settings.AccessibilityState
+import com.wangzan101.mika.settings.SystemStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -142,5 +146,77 @@ class JarvisUiStateMapperTest {
 
         val nextEpoch = afterClearError.copy(sessionEpoch = 4L)
         assertTrue(JarvisUiStateMapper.shouldShowUnknownOutcomeBanner(nextEpoch, dismissedKey = firstKey))
+    }
+
+    @Test fun mapsDualModePhoneBotBadgeStatesPermissionsAndBanners() {
+        val online = PersonalSessionState(connectionState = ConnectionState.Online)
+
+        // Client mode hides PhoneBot toggle and permission checklist completely
+        val clientPairing = PairingConfig(paired = true, origin = "https://192.168.1.5:3847", role = PairingRole.Client)
+        val clientHeader = JarvisUiStateMapper.mapHeaderUi(online, clientPairing, phoneControlReady = false)
+        assertEquals(PairingRole.Client, clientHeader.role)
+        assertEquals(PhoneBotBadgeState.Hidden, clientHeader.phoneBotState)
+        assertTrue(clientHeader.isClientEnabled)
+        assertFalse(JarvisUiStateMapper.shouldShowPermissionChecklist(PairingRole.Client))
+        assertFalse(JarvisUiStateMapper.shouldShowPhoneBotOnlyBanner(online, clientPairing))
+        assertFalse(JarvisUiStateMapper.shouldShowPhoneBotPermissionsBanner(online, clientPairing, phoneControlReady = false))
+
+        // PhoneBot-only mode disables client UI and displays PhoneBot-only banner
+        val pbActivePairing = PairingConfig(
+            paired = true,
+            origin = "https://192.168.1.5:3847",
+            role = PairingRole.PhoneBot,
+            phoneBotEnabled = true,
+            desktopPhoneBotAllowed = true,
+        )
+        val pbReadyHeader = JarvisUiStateMapper.mapHeaderUi(online, pbActivePairing, phoneControlReady = true)
+        assertEquals(PhoneBotBadgeState.Active, pbReadyHeader.phoneBotState)
+        assertFalse(pbReadyHeader.isClientEnabled)
+        assertTrue(JarvisUiStateMapper.shouldShowPhoneBotOnlyBanner(online, pbActivePairing))
+        assertFalse(JarvisUiStateMapper.shouldShowPhoneBotPermissionsBanner(online, pbActivePairing, phoneControlReady = true))
+        assertFalse(JarvisUiStateMapper.shouldShowPopupErrorDialog("phonebot_only", "PhoneBot-only mode active"))
+
+        val pbNeedsPermHeader = JarvisUiStateMapper.mapHeaderUi(online, pbActivePairing, phoneControlReady = false)
+        assertEquals(PhoneBotBadgeState.NeedsPermission, pbNeedsPermHeader.phoneBotState)
+        assertTrue(JarvisUiStateMapper.shouldShowPhoneBotPermissionsBanner(online, pbActivePairing, phoneControlReady = false))
+
+        // Dual mode: PausedByPhone vs RevokedByDesktop vs Isolated Local
+        val dualPaused = pbActivePairing.copy(role = PairingRole.Dual, phoneBotEnabled = false, desktopPhoneBotAllowed = true)
+        val dualPausedHeader = JarvisUiStateMapper.mapHeaderUi(online, dualPaused, phoneControlReady = true)
+        assertEquals(PhoneBotBadgeState.PausedByPhone, dualPausedHeader.phoneBotState)
+        assertTrue(dualPausedHeader.isClientEnabled)
+
+        val dualRevoked = pbActivePairing.copy(role = PairingRole.Dual, phoneBotEnabled = true, desktopPhoneBotAllowed = false)
+        val dualRevokedHeader = JarvisUiStateMapper.mapHeaderUi(online, dualRevoked, phoneControlReady = true)
+        assertEquals(PhoneBotBadgeState.RevokedByDesktop, dualRevokedHeader.phoneBotState)
+
+        val isolatedHeader = JarvisUiStateMapper.mapHeaderUi(online.copy(isLocalIsolatedMode = true), pbActivePairing, phoneControlReady = true)
+        assertEquals(PhoneBotBadgeState.Hidden, isolatedHeader.phoneBotState)
+        assertTrue(isolatedHeader.isClientEnabled)
+
+        // Dual downgrade selection & permission readiness check
+        assertEquals(PairingRole.Dual, JarvisUiStateMapper.resolveDualModeSelection(true, true))
+        assertEquals(PairingRole.Client, JarvisUiStateMapper.resolveDualModeSelection(true, false))
+        assertEquals(PairingRole.PhoneBot, JarvisUiStateMapper.resolveDualModeSelection(false, true))
+        assertNull(JarvisUiStateMapper.resolveDualModeSelection(false, false))
+        assertTrue(JarvisUiStateMapper.shouldShowPermissionChecklist(PairingRole.Dual))
+        assertTrue(JarvisUiStateMapper.shouldShowPermissionChecklist(PairingRole.PhoneBot))
+
+        assertFalse(JarvisUiStateMapper.isPhoneControlReady(null))
+        assertFalse(
+            JarvisUiStateMapper.isPhoneControlReady(
+                SystemStatus(sdkInt = 34, builtinShell = BuiltinShellStatus.Running, accessibility = AccessibilityState.Off, notificationsAllowed = true),
+            ),
+        )
+        assertFalse(
+            JarvisUiStateMapper.isPhoneControlReady(
+                SystemStatus(sdkInt = 34, builtinShell = BuiltinShellStatus.NotPaired, accessibility = AccessibilityState.On, notificationsAllowed = true),
+            ),
+        )
+        assertTrue(
+            JarvisUiStateMapper.isPhoneControlReady(
+                SystemStatus(sdkInt = 34, builtinShell = BuiltinShellStatus.Running, accessibility = AccessibilityState.On, notificationsAllowed = true),
+            ),
+        )
     }
 }

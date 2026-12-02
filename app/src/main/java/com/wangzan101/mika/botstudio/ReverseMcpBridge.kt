@@ -3,6 +3,7 @@ package com.wangzan101.mika.botstudio
 import com.wangzan101.mika.core.mcp.McpRpc
 import com.wangzan101.mika.core.remote.HttpRequest
 import com.wangzan101.mika.core.remote.HttpResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +39,7 @@ class ReverseMcpBridge(
     private val endpointHandler: (HttpRequest) -> HttpResponse,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     maxConcurrentCalls: Int = MAX_CONCURRENT_CALLS,
+    private val isEnabled: () -> Boolean = { false },
 ) {
     private val concurrencySlots = Semaphore(maxConcurrentCalls)
     private val inFlightJobs = ConcurrentHashMap<String, Job>()
@@ -61,6 +63,16 @@ class ReverseMcpBridge(
         val rawJsonRpc = reqPayload.jsonrpc
         val jsonRpcId = rawJsonRpc?.get("id")
 
+        if (!isEnabled()) {
+            emitErrorResponse(
+                rpcId = rpcId,
+                jsonRpcId = jsonRpcId,
+                code = ERROR_ROLE_FORBIDDEN,
+                message = "REVERSE_MCP_ROLE_FORBIDDEN: PhoneBot mode is disabled on this device",
+            )
+            return
+        }
+
         val rejection = validateRequest(rawPayload, reqPayload)
         if (rejection != null) {
             emitErrorResponse(rpcId, jsonRpcId, -32600, rejection)
@@ -80,6 +92,7 @@ class ReverseMcpBridge(
         val job = scope.launch(Dispatchers.IO) {
             try {
                 val responseObj = executeOnIo(jsonRpc, reqPayload.headers)
+                if (!isEnabled()) return@launch
                 val outPayload = JarvisProtocol.encodePayload(
                     ReverseMcpResponsePayload(
                         rpc_id = rpcId,
@@ -93,13 +106,17 @@ class ReverseMcpBridge(
                     outPayload,
                     JarvisProtocol.PRIORITY_P2,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                emitErrorResponse(
-                    rpcId = rpcId,
-                    jsonRpcId = jsonRpcId,
-                    code = -32000,
-                    message = e.message ?: "Reverse-MCP execution failed",
-                )
+                if (isEnabled()) {
+                    emitErrorResponse(
+                        rpcId = rpcId,
+                        jsonRpcId = jsonRpcId,
+                        code = -32000,
+                        message = e.message ?: "Reverse-MCP execution failed",
+                    )
+                }
             } finally {
                 inFlightJobs.remove(rpcId)
                 concurrencySlots.release()
@@ -109,6 +126,7 @@ class ReverseMcpBridge(
     }
 
     fun emitCallback(callback: ReverseMcpCallbackPayload): Boolean {
+        if (!isEnabled()) return false
         if (callback.task_id.isBlank()) return false
         return sendFrame(
             JarvisProtocol.STREAM_REVERSE_MCP,
@@ -262,6 +280,7 @@ class ReverseMcpBridge(
     }
 
     companion object {
+        const val ERROR_ROLE_FORBIDDEN = -32003
         internal const val REVERSE_MCP_OWNER = "jarvis_reverse_mcp"
         private const val MAX_CONCURRENT_CALLS = 8
         private val SYNTHETIC_REMOTE: InetAddress = InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))

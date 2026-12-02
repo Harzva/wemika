@@ -24,6 +24,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
@@ -462,6 +467,10 @@ class BotStudioSessionPortTest {
                                                             current_seq_id = 1L,
                                                             resync_mode = "snapshot",
                                                             primary_bot_id = "bot-local-1",
+                                                            role = "dual",
+                                                            client_enabled = true,
+                                                            desktop_phonebot_allowed = true,
+                                                            phonebot_enabled = true,
                                                         ),
                                                     ),
                                                 ),
@@ -523,6 +532,9 @@ class BotStudioSessionPortTest {
                     bearerToken = "device_" + "66".repeat(32),
                     expiresAt = System.currentTimeMillis() + 86_400_000L,
                     spkiPin = tls.spkiPin,
+                    role = PairingRole.Dual,
+                    phoneBotEnabled = true,
+                    desktopPhoneBotAllowed = true,
                 ),
             )
             port.connectIfPaired()
@@ -803,6 +815,301 @@ class BotStudioSessionPortTest {
                     port.state.value.tasks.any { it.id == "task_2" && it.status == BotStudioSessionPort.STATUS_UNKNOWN_OUTCOME }
             }
             assertFalse(port.state.value.isBusy)
+        } finally {
+            wsClient.stop()
+            serverSockets.forEach { runCatching { it.close(1000, "test done") } }
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun enforcesClientFailClosedPhoneBotIsolationAndDualTwoKeyLiveToggleWithoutReconnect() = runBlocking {
+        val (server, tls) = BotStudioTestSupport.startTlsMockServer(tempFolder.newFolder("dual_tls"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val local = StubLocalPort()
+        val keyBackend = SoftwareDeviceKeyBackend()
+        val pairingStore = PairingStore(
+            dir = tempFolder.newFolder("dual_pairing"),
+            cipher = BotStudioTestSupport.memoryAesCipher(),
+            keyBackend = keyBackend,
+        )
+        val wsClient = JarvisWsClient(
+            scope = scope,
+            packageName = "com.botstudio.mobile",
+            defaultMcpPort = 8766,
+            heartbeatIntervalMs = 5_000L,
+            heartbeatTimeoutMs = 8_000L,
+            enableE2ee = false,
+        )
+        var reverseMcpExecCount = 0
+        var localPhoneStopCount = 0
+        val port = BotStudioSessionPort(
+            local = local,
+            pairingStore = pairingStore,
+            wsClient = wsClient,
+            signer = A2uiBiometricSigner(keyBackend, FailClosedBiometricPromptDelegate),
+            viewportCache = DesktopViewportCache(),
+            ssotCacheFile = File(tempFolder.newFolder("dual_cache"), "ssot-cache.json"),
+            reverseMcpHandler = {
+                reverseMcpExecCount++
+                HttpResponse.json(200, """{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""")
+            },
+            voiceFallback = stubVoice,
+            hasRecordPermission = { false },
+            scope = scope,
+            onPhoneBotLocalStop = { localPhoneStopCount++ },
+        )
+
+        val serverSockets = CopyOnWriteArrayList<WebSocket>()
+        val rpcResponses = CopyOnWriteArrayList<ReverseMcpResponsePayload>()
+        val roleUpdates = CopyOnWriteArrayList<ControlRoleUpdatePayload>()
+        val chatSends = CopyOnWriteArrayList<ChatSendPayload>()
+        val activeServerSocket = CompletableDeferred<WebSocket>()
+        val dualServerSocket = CompletableDeferred<WebSocket>()
+
+        fun makeRpcEnvelope(rpcId: String) = JarvisEnvelope(
+            stream = JarvisProtocol.STREAM_REVERSE_MCP,
+            priority = JarvisProtocol.PRIORITY_P2,
+            session_epoch = 1L,
+            seq_id = null,
+            type = "rpc.request",
+            payload = buildJsonObject {
+                put("rpc_id", rpcId)
+                put("x_hop_limit", 1)
+                putJsonObject("jsonrpc") {
+                    put("jsonrpc", "2.0")
+                    put("id", 1)
+                    put("method", "tools/list")
+                }
+            },
+        )
+
+        try {
+            // Connection 1: Client-only mode -> Stream C strictly rejected with -32003
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", JarvisProtocol.JARVIS_PROTOCOL)
+                    .withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                            serverSockets.add(webSocket)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val env = JarvisProtocol.decode<JarvisEnvelope>(text)
+                            when (env.type) {
+                                "control.hello" -> {
+                                    webSocket.send(
+                                        JarvisProtocol.encode(
+                                            JarvisEnvelope(
+                                                stream = "control",
+                                                priority = 0,
+                                                session_epoch = 1L,
+                                                seq_id = 1L,
+                                                type = "control.hello_ack",
+                                                payload = JarvisProtocol.encodePayload(
+                                                    HelloAckPayload(
+                                                        session_epoch = 1L,
+                                                        seq_id = 1L,
+                                                        role = "client",
+                                                        client_enabled = true,
+                                                        desktop_phonebot_allowed = false,
+                                                        phonebot_enabled = false,
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    )
+                                    activeServerSocket.complete(webSocket)
+                                }
+                                "rpc.response" -> rpcResponses.add(JarvisProtocol.decodePayload(env.payload))
+                            }
+                        }
+                    }),
+            )
+
+            // Connection 2: Dual mode with live two-key control (Phone toggle + Desktop role_state)
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", JarvisProtocol.JARVIS_PROTOCOL)
+                    .withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                            serverSockets.add(webSocket)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val env = JarvisProtocol.decode<JarvisEnvelope>(text)
+                            when (env.type) {
+                                "control.hello" -> {
+                                    webSocket.send(
+                                        JarvisProtocol.encode(
+                                            JarvisEnvelope(
+                                                stream = "control",
+                                                priority = 0,
+                                                session_epoch = 2L,
+                                                seq_id = 1L,
+                                                type = "control.hello_ack",
+                                                payload = JarvisProtocol.encodePayload(
+                                                    HelloAckPayload(
+                                                        session_epoch = 2L,
+                                                        seq_id = 1L,
+                                                        primary_bot_id = "bot-1",
+                                                        role = "dual",
+                                                        client_enabled = true,
+                                                        desktop_phonebot_allowed = true,
+                                                        phonebot_enabled = true,
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    )
+                                    dualServerSocket.complete(webSocket)
+                                }
+                                "rpc.response" -> rpcResponses.add(JarvisProtocol.decodePayload(env.payload))
+                                "control.role_update" -> roleUpdates.add(JarvisProtocol.decodePayload(env.payload))
+                                "chat.send" -> chatSends.add(JarvisProtocol.decodePayload(env.payload))
+                            }
+                        }
+                    }),
+            )
+
+            // 1. Client mode Fail-Closed
+            pairingStore.saveCredentials(
+                PairingCredentials(
+                    origin = "https://127.0.0.1:${server.port}",
+                    hostLabel = "127.0.0.1:${server.port}",
+                    deviceId = "device_client_fc",
+                    bearerToken = "device_" + "12".repeat(32),
+                    expiresAt = System.currentTimeMillis() + 86_400_000L,
+                    spkiPin = tls.spkiPin,
+                    role = PairingRole.Client,
+                ),
+            )
+            port.connectIfPaired()
+            val sock1 = withTimeout(5_000L) { activeServerSocket.await() }
+            awaitUntil { port.state.value.connectionState == ConnectionState.Online }
+            assertFalse(port.isReverseMcpAllowed())
+            assertFalse(port.setPhoneBotEnabled(true))
+
+            // Injected Stream C request on Client mode MUST be rejected with -32003 and zero endpoint executions
+            sock1.send(JarvisProtocol.encode(makeRpcEnvelope("rpc-client-deny")))
+            awaitUntil { rpcResponses.any { it.rpc_id == "rpc-client-deny" } }
+            val clientDenyErr = rpcResponses.first { it.rpc_id == "rpc-client-deny" }.jsonrpc["error"] as JsonObject
+            assertEquals("-32003", (clientDenyErr["code"] as JsonPrimitive).content)
+            assertEquals(0, reverseMcpExecCount)
+
+            // 2. Dual mode live two-key control without reconnecting WSS
+            wsClient.stop(resetCursor = true)
+            pairingStore.saveCredentials(
+                PairingCredentials(
+                    origin = "https://127.0.0.1:${server.port}",
+                    hostLabel = "127.0.0.1:${server.port}",
+                    deviceId = "device_dual_fc",
+                    bearerToken = "device_" + "34".repeat(32),
+                    expiresAt = System.currentTimeMillis() + 86_400_000L,
+                    spkiPin = tls.spkiPin,
+                    role = PairingRole.Dual,
+                    phoneBotEnabled = true,
+                    desktopPhoneBotAllowed = true,
+                ),
+            )
+            port.connectIfPaired()
+            val sock2 = withTimeout(5_000L) { dualServerSocket.await() }
+            awaitUntil { port.state.value.connectionState == ConnectionState.Online && port.isReverseMcpAllowed() }
+
+            // 2a. Stream C succeeds when both Desktop and Phone allow it
+            sock2.send(JarvisProtocol.encode(makeRpcEnvelope("rpc-dual-ok")))
+            awaitUntil { rpcResponses.any { it.rpc_id == "rpc-dual-ok" } }
+            assertNotNull(rpcResponses.first { it.rpc_id == "rpc-dual-ok" }.jsonrpc["result"])
+            assertEquals(1, reverseMcpExecCount)
+
+            // 2b. Phone toggles PhoneBot OFF -> stops local tasks, sends control.role_update(false), blocks Stream C, keeps chat online
+            val stopsBeforeOff = localPhoneStopCount
+            assertTrue(port.setPhoneBotEnabled(false))
+            assertTrue(localPhoneStopCount > stopsBeforeOff)
+            awaitUntil { roleUpdates.any { !it.phonebot_enabled } }
+            assertFalse(port.isReverseMcpAllowed())
+            assertEquals(ConnectionState.Online, port.state.value.connectionState)
+
+            sock2.send(JarvisProtocol.encode(makeRpcEnvelope("rpc-phone-off")))
+            awaitUntil { rpcResponses.any { it.rpc_id == "rpc-phone-off" } }
+            val phoneOffErr = rpcResponses.first { it.rpc_id == "rpc-phone-off" }.jsonrpc["error"] as JsonObject
+            assertEquals("-32003", (phoneOffErr["code"] as JsonPrimitive).content)
+            assertEquals(1, reverseMcpExecCount)
+
+            // Jarvis chat stays connected on the same WSS session!
+            port.sendMessage("still online after phonebot pause")
+            awaitUntil { chatSends.any { it.text == "still online after phonebot pause" } }
+
+            // 2c. Phone toggles PhoneBot back ON -> sends control.role_update(true), Stream C re-enabled
+            assertTrue(port.setPhoneBotEnabled(true))
+            awaitUntil { roleUpdates.any { it.phonebot_enabled } }
+            assertTrue(port.isReverseMcpAllowed())
+
+            // 2d. Desktop pushes control.role_state(desktop_phonebot_allowed=false) -> stops local tasks, blocks Stream C, keeps WSS online
+            val stopsBeforeRevoke = localPhoneStopCount
+            sock2.send(
+                JarvisProtocol.encode(
+                    JarvisEnvelope(
+                        stream = "control",
+                        priority = 0,
+                        session_epoch = 2L,
+                        seq_id = 2L,
+                        type = "control.role_state",
+                        payload = JarvisProtocol.encodePayload(
+                            ControlRoleStatePayload(
+                                device_id = "device_dual_fc",
+                                role = "dual",
+                                client_enabled = true,
+                                desktop_phonebot_allowed = false,
+                                phonebot_enabled = false,
+                                reason = "desktop_revoked",
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            awaitUntil { !port.pairingConfig.value.desktopPhoneBotAllowed }
+            assertTrue(localPhoneStopCount > stopsBeforeRevoke)
+            assertFalse(port.isReverseMcpAllowed())
+            assertEquals(ConnectionState.Online, port.state.value.connectionState)
+
+            sock2.send(JarvisProtocol.encode(makeRpcEnvelope("rpc-desktop-revoked")))
+            awaitUntil { rpcResponses.any { it.rpc_id == "rpc-desktop-revoked" } }
+            val desktopRevokedErr = rpcResponses.first { it.rpc_id == "rpc-desktop-revoked" }.jsonrpc["error"] as JsonObject
+            assertEquals("-32003", (desktopRevokedErr["code"] as JsonPrimitive).content)
+
+            // 3. PhoneBot-only mode blocks local sendMessage cleanly with errorSystemType="phonebot_only" and stops phone tasks on E-Stop
+            sock2.send(
+                JarvisProtocol.encode(
+                    JarvisEnvelope(
+                        stream = "control",
+                        priority = 0,
+                        session_epoch = 2L,
+                        seq_id = 3L,
+                        type = "control.role_state",
+                        payload = JarvisProtocol.encodePayload(
+                            ControlRoleStatePayload(
+                                device_id = "device_dual_fc",
+                                role = "phonebot",
+                                client_enabled = false,
+                                desktop_phonebot_allowed = true,
+                                phonebot_enabled = true,
+                                reason = "desktop_enabled",
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            awaitUntil { port.pairingConfig.value.role == PairingRole.PhoneBot && port.isReverseMcpAllowed() }
+            val chatsBeforePhoneBotOnly = chatSends.size
+            port.sendMessage("should not send to desktop")
+            awaitUntil { port.state.value.errorSystemType == "phonebot_only" }
+            assertEquals(chatsBeforePhoneBotOnly, chatSends.size)
+
+            val stopsBeforeEstop = localPhoneStopCount
+            port.emergencyStop()
+            assertTrue("PhoneBot emergencyStop must stop local reverse-MCP tasks immediately", localPhoneStopCount > stopsBeforeEstop)
         } finally {
             wsClient.stop()
             serverSockets.forEach { runCatching { it.close(1000, "test done") } }

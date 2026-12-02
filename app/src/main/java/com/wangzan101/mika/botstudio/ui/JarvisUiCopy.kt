@@ -92,4 +92,55 @@ internal object JarvisUiCopy {
 
     const val APPROVAL_RISK_PREFIX = "Risk"
     const val APPROVAL_EXPIRED = "Expired"
+
+    // Dual-Mode QR Pairing & PhoneBot control
+    const val ROLE_CLIENT_TITLE = "Bot Client"
+    const val ROLE_CLIENT_DESC =
+        "Connect Bot Studio Bots to this phone. Zero accessibility permissions needed; remote phone control stays disabled."
+    const val ROLE_PHONEBOT_TITLE = "PhoneBot"
+    const val ROLE_PHONEBOT_DESC =
+        "Connect this phone wirelessly as a PhoneBot node for Bot Studio. Requires Accessibility and Background Virtual Screen."
+    const val ROLE_DUAL_TITLE = "Dual Mode"
+    const val ROLE_DUAL_DESC =
+        "Enable both Bot Client and wireless PhoneBot in one scan. You can downgrade below or pause PhoneBot anytime."
+
+    const val PAIRING_CONFIRM_TITLE = "Confirm Pairing Mode"
+    const val PAIRING_CONFIRM_BUTTON = "Confirm & Pair"
+    const val PAIRING_CONFIRM_LATER_BUTTON = "Pair & Enable Later"
+    const val PAIRING_CONFIRM_BACK = "Back"
+    const val PAIRING_DUAL_CLIENT_TOGGLE = "Connect Desktop Bots"
+    const val PAIRING_DUAL_CLIENT_HINT = "Chat with Desktop Bots, view screens, and approve actions."
+    const val PAIRING_DUAL_PHONEBOT_TOGGLE = "Enable Wireless PhoneBot"
+    const val PAIRING_DUAL_PHONEBOT_HINT = "Allow Bot Studio Desktop to run tasks on this phone wirelessly."
+    const val PAIRING_DOWNGRADE_CLIENT_NOTE = "Downgraded to Bot Client only — zero accessibility permissions required."
+    const val PAIRING_DOWNGRADE_PHONEBOT_NOTE = "Downgraded to PhoneBot only — Desktop Bot chat will be disabled."
+
+    const val PERM_SECTION_TITLE = "Phone Control Permissions"
+    const val PERM_A11Y_LABEL = "Accessibility Service"
+    const val PERM_SHELL_LABEL = "Background Virtual Screen"
+    const val PERM_STATUS_READY = "Ready"
+    const val PERM_STATUS_REQUIRED = "Required"
+    const val PERM_ACTION_A11Y = "Enable Accessibility"
+    const val PERM_ACTION_SHELL = "Setup Virtual Screen"
+    const val PERM_DEFERRED_HINT =
+        "Complete both steps above to activate PhoneBot right away, or tap Pair & Enable Later to pair with PhoneBot paused."
+
+    const val PHONEBOT_TOGGLE_TITLE = "Wireless PhoneBot"
+    const val PHONEBOT_TOGGLE_DESC = "Pause or resume wireless phone control without re-pairing."
+    const val PHONEBOT_STATE_ACTIVE = "PhoneBot ON"
+    const val PHONEBOT_STATE_PAUSED = "PhoneBot Paused"
+    const val PHONEBOT_STATE_REVOKED = "Desktop Paused"
+    const val PHONEBOT_STATE_NEEDS_PERM = "PhoneBot Setup"
+    const val PHONEBOT_REVOKED_HINT =
+        "Paused on Desktop. Re-enable PhoneBot for this device in Bot Studio Desktop settings."
+    const val PHONEBOT_SETUP_ACTION = "Setup Permissions"
+
+    const val BANNER_PHONEBOT_ONLY =
+        "PhoneBot-only mode active. Desktop Bot chat is disabled; run phone tasks directly from Bot Studio Desktop."
+    const val BANNER_PHONEBOT_PERMISSIONS =
+        "Wireless PhoneBot is enabled, but Accessibility or Background Virtual Screen is not ready yet."
+
+    const val WELCOME_PHONEBOT_TITLE = "Wireless PhoneBot Linked"
+    const val WELCOME_PHONEBOT_BODY =
+        "This phone is paired with Bot Studio Desktop as a wireless PhoneBot node. You can pause PhoneBot or trigger E-Stop anytime from the top bar."
 }

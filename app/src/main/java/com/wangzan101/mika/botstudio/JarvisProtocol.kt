@@ -1,5 +1,6 @@
 package com.wangzan101.mika.botstudio
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -60,6 +61,9 @@ object JarvisProtocol {
         "reverse-mcp.v1",
         "e2ee.p256.v1",
     )
+
+    fun capabilitiesFor(reverseMcpEnabled: Boolean): List<String> =
+        if (reverseMcpEnabled) CAPABILITIES else CAPABILITIES.filterNot { it == "reverse-mcp.v1" }
 
     val json: Json = Json {
         ignoreUnknownKeys = true
@@ -415,7 +419,38 @@ object E2eeCrypto {
     fun generateSalt(bytes: Int = 16): ByteArray = ByteArray(bytes).also(secureRandom::nextBytes)
 }
 
-// --- Pairing REST DTOs ---
+// --- Pairing Role & REST DTOs ---
+
+/**
+ * Dual-Mode QR pairing role (`client` | `phonebot` | `dual`).
+ * Fail-Closed default is always [Client] when omitted or unrecognized.
+ */
+@Serializable
+enum class PairingRole(val wire: String) {
+    @SerialName("client")
+    Client("client"),
+
+    @SerialName("phonebot")
+    PhoneBot("phonebot"),
+
+    @SerialName("dual")
+    Dual("dual");
+
+    companion object {
+        fun fromWire(raw: String?): PairingRole = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "phonebot" -> PhoneBot
+            "dual" -> Dual
+            else -> Client
+        }
+
+        fun fromWireOrNull(raw: String?): PairingRole? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "client" -> Client
+            "phonebot" -> PhoneBot
+            "dual" -> Dual
+            else -> null
+        }
+    }
+}
 
 @Serializable
 data class PairExchangeRequest(
@@ -423,6 +458,7 @@ data class PairExchangeRequest(
     val deviceName: String,
     val platform: String = "android",
     val publicKeySpkiB64: String,
+    val role: String? = null,
 )
 
 @Serializable
@@ -437,6 +473,9 @@ data class PairExchangeResponse(
     val sessionEpoch: Long = 1L,
     val primaryBotId: String? = null,
     val capabilities: List<String> = emptyList(),
+    val role: String = "client",
+    val clientEnabled: Boolean = true,
+    val phoneBotEnabled: Boolean = false,
 )
 
 // --- WebSocket Envelopes & Control DTOs ---
@@ -465,7 +504,7 @@ data class E2eeEnvelope(
 
 @Serializable
 data class ReverseMcpCapabilityDto(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val package_name: String? = null,
     val default_port: Int? = null,
 )
@@ -482,7 +521,8 @@ data class ControlHelloPayload(
     val device_id: String? = null,
     val last_session_epoch: Long? = null,
     val last_seq_id: Long? = null,
-    val capabilities: List<String> = JarvisProtocol.CAPABILITIES,
+    val role: String? = null,
+    val capabilities: List<String> = JarvisProtocol.capabilitiesFor(reverseMcpEnabled = false),
     val reverse_mcp: ReverseMcpCapabilityDto? = null,
     val e2ee: E2eeHelloDto? = null,
 )
@@ -509,6 +549,27 @@ data class HelloAckPayload(
     val device_id: String? = null,
     val server_pub_spki_b64: String? = null,
     val e2ee: HelloAckE2eeDto? = null,
+    val role: String = "client",
+    val client_enabled: Boolean = true,
+    val desktop_phonebot_allowed: Boolean = false,
+    val phonebot_enabled: Boolean = false,
+)
+
+@Serializable
+data class ControlRoleUpdatePayload(
+    val phonebot_enabled: Boolean,
+    val package_name: String? = null,
+    val default_port: Int? = null,
+)
+
+@Serializable
+data class ControlRoleStatePayload(
+    val device_id: String? = null,
+    val role: String = "client",
+    val client_enabled: Boolean = true,
+    val desktop_phonebot_allowed: Boolean = false,
+    val phonebot_enabled: Boolean = false,
+    val reason: String? = null,
 )
 
 @Serializable

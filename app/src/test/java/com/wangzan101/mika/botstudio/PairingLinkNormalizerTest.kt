@@ -85,4 +85,28 @@ class PairingLinkNormalizerTest {
         assertEquals(NetworkTransport.Lan, PairingLinkNormalizer.classifyOrigin("https://172.16.4.8:3847"))
         assertEquals(NetworkTransport.Unknown, PairingLinkNormalizer.classifyOrigin("https://100.128.0.1:3847"))
     }
+
+    @Test fun preservesRoleAcrossConnectPairFragmentAndHttpsLinks() {
+        val connectPhoneBot = "openbot://connect?url=https%3A%2F%2F100.88.12.5%3A3847&token=$validToken&role=phonebot"
+        val connectAction = PairingLinkNormalizer.parse(connectPhoneBot) as PairingLinkAction.Pair
+        assertEquals("phonebot", connectAction.roleHint)
+        assertTrue(connectAction.normalizedUri.contains("role=phonebot"))
+        assertEquals(PairingRole.PhoneBot, PairingStore.parsePairingTarget(connectAction.normalizedUri).role)
+
+        val pairDual = "openbot://pair?url=https%3A%2F%2F192.168.1.10%3A3847&token=$validToken&role=dual"
+        val pairDualAction = PairingLinkNormalizer.parse(pairDual) as PairingLinkAction.Pair
+        assertEquals("dual", pairDualAction.roleHint)
+        assertEquals(PairingRole.Dual, PairingStore.parsePairingTarget(pairDualAction.normalizedUri).role)
+
+        val pairFragRole = "openbot://pair?url=https%3A%2F%2F192.168.1.10%3A3847#pair=$validToken&role=phonebot"
+        val pairFragAction = PairingLinkNormalizer.parse(pairFragRole) as PairingLinkAction.Pair
+        assertEquals("phonebot", pairFragAction.roleHint)
+        assertTrue(pairFragAction.normalizedUri.contains("role=phonebot"))
+        assertEquals(PairingRole.PhoneBot, PairingStore.parsePairingTarget(pairFragAction.normalizedUri).role)
+
+        val httpsDual = "https://desktop.tail1234.ts.net:3847/phone/#pair=$validToken&role=dual"
+        val httpsDualAction = PairingLinkNormalizer.parse(httpsDual) as PairingLinkAction.Pair
+        assertEquals("dual", httpsDualAction.roleHint)
+        assertEquals(PairingRole.Dual, PairingStore.parsePairingTarget(httpsDualAction.normalizedUri).role)
+    }
 }

@@ -140,6 +140,10 @@ class BotStudioEditionPortTest {
                                                         current_seq_id = 1L,
                                                         resync_mode = "delta",
                                                         primary_bot_id = "bot-1",
+                                                        role = "dual",
+                                                        client_enabled = true,
+                                                        desktop_phonebot_allowed = true,
+                                                        phonebot_enabled = true,
                                                     ),
                                                 ),
                                             ),
@@ -171,6 +175,9 @@ class BotStudioEditionPortTest {
                     bearerToken = "device_" + "44".repeat(32),
                     expiresAt = System.currentTimeMillis() + 86_400_000L,
                     spkiPin = tls.spkiPin,
+                    role = PairingRole.Dual,
+                    phoneBotEnabled = true,
+                    desktopPhoneBotAllowed = true,
                 ),
             )
             port.connectIfPaired()
@@ -213,6 +220,14 @@ class BotStudioEditionPortTest {
             assertEquals("rt-fail", callbacks[1].task_id)
             assertEquals("failed", callbacks[1].status)
             assertEquals("Permission denied", callbacks[1].reason)
+
+            // Disabling PhoneBot locally must immediately block subsequent rpc.callback emissions (Fail-Closed).
+            assertTrue(port.setPhoneBotEnabled(false))
+            val emittedAfterPause = port.notifyReverseMcpTaskEnded(
+                RemoteTask(id = "rt-blocked", conversation = "c-3", goal = "Blocked", createdAtMs = 5L, state = null, owner = "jarvis_reverse_mcp"),
+                TaskState.Succeeded("Should not emit"),
+            )
+            assertEquals(false, emittedAfterPause)
         } finally {
             wsClient.stop()
             serverSockets.forEach { runCatching { it.close(1000, "test done") } }

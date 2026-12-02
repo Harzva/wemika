@@ -80,6 +80,7 @@ class BotStudioSessionPort internal constructor(
     },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clock: () -> Long = System::currentTimeMillis,
+    private val onPhoneBotLocalStop: () -> Unit = {},
 ) : PersonalSessionPort {
 
     constructor(
@@ -88,6 +89,7 @@ class BotStudioSessionPort internal constructor(
         reverseMcpHandler: (HttpRequest) -> HttpResponse,
         biometricDelegate: BiometricPromptDelegate = FailClosedBiometricPromptDelegate,
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        onPhoneBotLocalStop: () -> Unit = {},
     ) : this(
         local = local,
         pairingStore = PairingStore(File(context.filesDir, "botstudio")),
@@ -108,6 +110,7 @@ class BotStudioSessionPort internal constructor(
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         },
         scope = scope,
+        onPhoneBotLocalStop = onPhoneBotLocalStop,
     )
 
     private data class InFlightMutation(
@@ -124,12 +127,16 @@ class BotStudioSessionPort internal constructor(
 
     val pairingConfig: StateFlow<PairingConfig> = pairingStore.config
 
+    internal fun isReverseMcpAllowed(): Boolean =
+        !isolatedMode.value && (pairingStore.credentials()?.effectivePhoneBotActive == true)
+
     val reverseMcpBridge: ReverseMcpBridge = ReverseMcpBridge(
         sendFrame = { stream, type, payload, priority ->
             wsClient.enqueue(stream = stream, type = type, payload = payload, priority = priority)
         },
         endpointHandler = reverseMcpHandler,
         scope = scope,
+        isEnabled = ::isReverseMcpAllowed,
     )
 
     val voiceSource: VoiceInputBridge = VoiceInputBridge(
@@ -185,8 +192,22 @@ class BotStudioSessionPort internal constructor(
             if (ack.session_epoch > 0L) {
                 pairingStore.updateSessionEpoch(ack.session_epoch, ack.primary_bot_id)
             }
+            val ackRole = PairingRole.fromWire(ack.role)
+            val updatedCreds = pairingStore.updateDesktopPhoneBotState(
+                role = ackRole,
+                desktopAllowed = ack.desktop_phonebot_allowed,
+            )
+            updatedCreds?.let(wsClient::updateCredentials)
+            if (!ack.desktop_phonebot_allowed || ackRole == PairingRole.Client) {
+                reverseMcpBridge.cancelAll()
+                onPhoneBotLocalStop()
+            }
             remoteState.update { cur ->
-                val resolvedActive = cur.activeBotId ?: ack.primary_bot_id
+                val resolvedActive = if (ackRole == PairingRole.PhoneBot) {
+                    null
+                } else {
+                    cur.activeBotId ?: ack.primary_bot_id
+                }
                 val epochChanged = ack.session_epoch > 0L && ack.session_epoch != cur.sessionEpoch
                 cur.copy(
                     sessionEpoch = if (ack.session_epoch > 0L) ack.session_epoch else cur.sessionEpoch,
@@ -311,6 +332,10 @@ class BotStudioSessionPort internal constructor(
     }
 
     init {
+        wsClient.setReverseMcpStateProvider { fallbackCreds ->
+            val latest = pairingStore.credentials() ?: fallbackCreds
+            !isolatedMode.value && latest.role != PairingRole.Client && latest.phoneBotEnabled
+        }
         wsClient.addListener(wsListener)
     }
 
@@ -327,6 +352,8 @@ class BotStudioSessionPort internal constructor(
         manualToken: String? = null,
         manualSpkiPin: String? = null,
         manualCaSpkiPin: String? = null,
+        selectedRole: PairingRole? = null,
+        enablePhoneBot: Boolean? = null,
     ): PairingCredentials {
         guardNoReverseMcpReentrancy()
         val creds = pairingStore.pair(
@@ -335,13 +362,19 @@ class BotStudioSessionPort internal constructor(
             manualToken = manualToken,
             manualSpkiPin = manualSpkiPin,
             manualCaSpkiPin = manualCaSpkiPin,
+            selectedRole = selectedRole,
+            enablePhoneBot = enablePhoneBot,
         )
+        if (!creds.effectivePhoneBotActive) {
+            reverseMcpBridge.cancelAll()
+            onPhoneBotLocalStop()
+        }
         wsClient.resetCursor()
         remoteState.update {
             it.copy(
                 hostLabel = creds.hostLabel,
-                activeBotId = creds.primaryBotId ?: it.activeBotId,
-                activeBotTarget = creds.primaryBotId ?: it.activeBotTarget,
+                activeBotId = if (creds.role == PairingRole.PhoneBot) null else (creds.primaryBotId ?: it.activeBotId),
+                activeBotTarget = if (creds.role == PairingRole.PhoneBot) null else (creds.primaryBotId ?: it.activeBotTarget),
                 errorMessage = null,
                 errorSystemType = null,
             )
@@ -352,8 +385,26 @@ class BotStudioSessionPort internal constructor(
         return creds
     }
 
+    fun setPhoneBotEnabled(enabled: Boolean): Boolean {
+        guardNoReverseMcpReentrancySync()
+        val current = pairingStore.credentials() ?: return false
+        if (current.role == PairingRole.Client) return false
+        val updated = pairingStore.updatePhoneBotEnabled(enabled) ?: return false
+        wsClient.updateCredentials(updated)
+        if (!enabled) {
+            reverseMcpBridge.cancelAll()
+            onPhoneBotLocalStop()
+        }
+        if (!isolatedMode.value && wsClient.connectionState.value == ConnectionState.Online) {
+            wsClient.sendRoleUpdate(enabled)
+        }
+        return true
+    }
+
     fun unpair() {
         guardNoReverseMcpReentrancySync()
+        reverseMcpBridge.cancelAll()
+        onPhoneBotLocalStop()
         wsClient.stop(resetCursor = true)
         inFlightMutations.clear()
         viewportCache.clear()
@@ -407,6 +458,16 @@ class BotStudioSessionPort internal constructor(
         }
         val clean = text.trim()
         if (clean.isEmpty()) return
+
+        if (pairingConfig.value.role == PairingRole.PhoneBot) {
+            remoteState.update {
+                it.copy(
+                    errorMessage = "PhoneBot-only mode is active; Desktop Bot chat is disabled.",
+                    errorSystemType = "phonebot_only",
+                )
+            }
+            return
+        }
 
         if (wsClient.connectionState.value != ConnectionState.Online) {
             // Offline mode keeps a single local draft string; NEVER queue or auto-replay on reconnect.
@@ -554,6 +615,10 @@ class BotStudioSessionPort internal constructor(
             local.emergencyStop(taskId)
             return
         }
+        if (pairingConfig.value.role != PairingRole.Client) {
+            reverseMcpBridge.cancelAll()
+            onPhoneBotLocalStop()
+        }
         val mutationId = UuidV7.generate(clock())
         val resolvedBotId = if (taskId == null) {
             null
@@ -581,6 +646,8 @@ class BotStudioSessionPort internal constructor(
         if (isolatedMode.value == isolatedLocal) return
         isolatedMode.value = isolatedLocal
         if (isolatedLocal) {
+            reverseMcpBridge.cancelAll()
+            onPhoneBotLocalStop()
             wsClient.stop(resetCursor = false)
         } else {
             connectIfPaired()
@@ -702,6 +769,21 @@ class BotStudioSessionPort internal constructor(
                         errorMessage = if (isUnknown) (ack.message ?: "Cancellation unconfirmed; outcome unknown.") else cur.errorMessage,
                         errorSystemType = if (isUnknown) STATUS_UNKNOWN_OUTCOME else cur.errorSystemType,
                     ).also(::persistProjectionCache)
+                }
+            }
+            "control.role_state" -> {
+                val state = runCatching {
+                    JarvisProtocol.decodePayload<ControlRoleStatePayload>(envelope.payload)
+                }.getOrNull() ?: return
+                val nextRole = PairingRole.fromWire(state.role)
+                val updatedCreds = pairingStore.updateDesktopPhoneBotState(
+                    role = nextRole,
+                    desktopAllowed = state.desktop_phonebot_allowed,
+                )
+                updatedCreds?.let(wsClient::updateCredentials)
+                if (!state.desktop_phonebot_allowed || !state.phonebot_enabled || nextRole == PairingRole.Client) {
+                    reverseMcpBridge.cancelAll()
+                    onPhoneBotLocalStop()
                 }
             }
             "control.error" -> {
@@ -1118,6 +1200,8 @@ class BotStudioSessionPort internal constructor(
             "E2EE_REQUIRED",
             "WS_DISCONNECTED",
             "REVERSE_MCP_REENTRANT_REJECTED",
+            "REVERSE_MCP_ROLE_FORBIDDEN",
+            "CLIENT_ROLE_FORBIDDEN",
         )
 
         fun normalizeDesktopStatus(status: String?, rawStatus: String? = null): String {

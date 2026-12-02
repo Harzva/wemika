@@ -74,6 +74,7 @@ class ReverseMcpBridgeTest {
             },
             endpointHandler = { req -> endpoints.handle(req, deviceAccess = true, historyAccess = false) },
             scope = scope,
+            isEnabled = { true },
         )
         try {
             val rpcRequest = JarvisEnvelope(
@@ -128,6 +129,7 @@ class ReverseMcpBridgeTest {
                 error("Should not execute rejected request")
             },
             scope = scope,
+            isEnabled = { true },
         )
         try {
             val exhaustedHop = JarvisEnvelope(
@@ -198,6 +200,7 @@ class ReverseMcpBridgeTest {
                 )
             },
             scope = scope,
+            isEnabled = { true },
         )
         try {
             val req = JarvisEnvelope(
@@ -223,6 +226,56 @@ class ReverseMcpBridgeTest {
             assertEquals("rpc-slow", res.rpc_id)
         } finally {
             releaseHandler.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun failClosedByDefaultRejectsRpcWithMinus32003AndBlocksCallbacks() {
+        var handlerInvoked = false
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val emitted = CopyOnWriteArrayList<Pair<String, JsonObject>>()
+        val bridge = ReverseMcpBridge(
+            sendFrame = { _, type, payload, _ ->
+                emitted.add(type to payload)
+                true
+            },
+            endpointHandler = {
+                handlerInvoked = true
+                error("Endpoint must never execute when ReverseMcpBridge is disabled")
+            },
+            scope = scope,
+        )
+        try {
+            val req = JarvisEnvelope(
+                stream = JarvisProtocol.STREAM_REVERSE_MCP,
+                priority = JarvisProtocol.PRIORITY_P2,
+                type = "rpc.request",
+                payload = buildJsonObject {
+                    put("rpc_id", "rpc-blocked")
+                    put("x_hop_limit", 1)
+                    putJsonObject("jsonrpc") {
+                        put("jsonrpc", "2.0")
+                        put("id", 42)
+                        put("method", "tools/list")
+                    }
+                },
+            )
+            bridge.handleEnvelope(req)
+
+            assertFalse(handlerInvoked)
+            assertEquals(1, emitted.size)
+            assertEquals("rpc.response", emitted[0].first)
+            val res = JarvisProtocol.decodePayload<ReverseMcpResponsePayload>(emitted[0].second)
+            assertEquals("rpc-blocked", res.rpc_id)
+            val errObj = res.jsonrpc["error"] as JsonObject
+            assertEquals("-32003", (errObj["code"] as JsonPrimitive).content)
+            assertTrue((errObj["message"] as JsonPrimitive).content.contains("REVERSE_MCP_ROLE_FORBIDDEN"))
+
+            val callbackSent = bridge.emitCallback(ReverseMcpCallbackPayload(task_id = "t1", status = "done"))
+            assertFalse(callbackSent)
+            assertEquals(1, emitted.size)
+        } finally {
             scope.cancel()
         }
     }

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +72,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal fun JarvisQrScannerSection(
     onQrDecoded: (String) -> Unit,
     onError: (String) -> Unit,
+    resetKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -167,6 +169,7 @@ internal fun JarvisQrScannerSection(
                     Camera2QrPreview(
                         onDecoded = latestDecoded,
                         onFailure = { cameraFailed = true },
+                        resetKey = resetKey,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -189,12 +192,17 @@ internal fun JarvisQrScannerSection(
 private fun Camera2QrPreview(
     onDecoded: (String) -> Unit,
     onFailure: () -> Unit,
+    resetKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val latestDecoded by rememberUpdatedState(onDecoded)
     val latestFailure by rememberUpdatedState(onFailure)
     val controller = remember { Camera2QrController(context.applicationContext) }
+
+    LaunchedEffect(resetKey) {
+        controller.resetDecode()
+    }
 
     DisposableEffect(controller) {
         onDispose { controller.release() }
@@ -390,6 +398,10 @@ private class Camera2QrController(
         return choices.firstOrNull { it.width in 640..1280 && it.height in 480..960 }
             ?: choices.minByOrNull { kotlin.math.abs(it.width * it.height - 1280 * 720) }
             ?: Size(1280, 720)
+    }
+
+    fun resetDecode() {
+        decodedHit.set(false)
     }
 
     fun release() {

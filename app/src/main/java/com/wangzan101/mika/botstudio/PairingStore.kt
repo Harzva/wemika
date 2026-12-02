@@ -35,6 +35,7 @@ data class PairingTarget(
     val spkiPin: String? = null,
     val caSpkiPin: String? = null,
     val relayUrl: String? = null,
+    val role: PairingRole = PairingRole.Client,
 ) {
     val pins: Set<String>
         get() = listOfNotNull(
@@ -57,7 +58,13 @@ data class PairingConfig(
     val primaryBotId: String? = null,
     val capabilities: List<String> = emptyList(),
     val relayUrl: String? = null,
-)
+    val role: PairingRole = PairingRole.Client,
+    val phoneBotEnabled: Boolean = false,
+    val desktopPhoneBotAllowed: Boolean = false,
+) {
+    val effectivePhoneBotActive: Boolean
+        get() = paired && role != PairingRole.Client && phoneBotEnabled && desktopPhoneBotAllowed
+}
 
 /** Full decrypted pairing credentials including the device Bearer token (never desktop API keys). */
 @Serializable
@@ -74,7 +81,13 @@ data class PairingCredentials(
     val primaryBotId: String? = null,
     val capabilities: List<String> = emptyList(),
     val relayUrl: String? = null,
+    val role: PairingRole = PairingRole.Client,
+    val phoneBotEnabled: Boolean = false,
+    val desktopPhoneBotAllowed: Boolean = false,
 ) {
+    val effectivePhoneBotActive: Boolean
+        get() = role != PairingRole.Client && phoneBotEnabled && desktopPhoneBotAllowed
+
     val pins: Set<String>
         get() = listOfNotNull(
             PinnedTlsSupport.normalizePin(spkiPin),
@@ -94,6 +107,9 @@ data class PairingCredentials(
         primaryBotId = primaryBotId,
         capabilities = capabilities,
         relayUrl = relayUrl,
+        role = role,
+        phoneBotEnabled = phoneBotEnabled,
+        desktopPhoneBotAllowed = desktopPhoneBotAllowed,
     )
 }
 
@@ -134,6 +150,8 @@ class PairingStore(
         manualToken: String? = null,
         manualSpkiPin: String? = null,
         manualCaSpkiPin: String? = null,
+        selectedRole: PairingRole? = null,
+        enablePhoneBot: Boolean? = null,
     ): PairingCredentials {
         val target = parsePairingTarget(
             raw = rawLinkOrUrl,
@@ -141,15 +159,35 @@ class PairingStore(
             fallbackSpkiPin = manualSpkiPin,
             fallbackCaSpkiPin = manualCaSpkiPin,
         )
-        return exchange(target, deviceName)
+        return exchange(
+            target = target,
+            deviceName = deviceName,
+            selectedRole = selectedRole,
+            enablePhoneBot = enablePhoneBot,
+        )
     }
 
     suspend fun exchange(
         target: PairingTarget,
         deviceName: String = DEFAULT_DEVICE_NAME,
+        selectedRole: PairingRole? = null,
+        enablePhoneBot: Boolean? = null,
     ): PairingCredentials = withContext(Dispatchers.IO) {
         val cleanName = deviceName.trim().take(80).ifEmpty { DEFAULT_DEVICE_NAME }
         require(cleanName.none { it.code < 0x20 || it.code == 0x7f }) { "Invalid device name" }
+
+        val effectiveRequestedRole = selectedRole ?: target.role
+        val roleAllowed = when (target.role) {
+            PairingRole.Client -> effectiveRequestedRole == PairingRole.Client
+            PairingRole.PhoneBot -> effectiveRequestedRole == PairingRole.PhoneBot
+            PairingRole.Dual -> true
+        }
+        if (!roleAllowed) {
+            throw PairingException(
+                "PAIR_ROLE_ESCALATION_FORBIDDEN",
+                "Requested role '${effectiveRequestedRole.wire}' cannot escalate beyond QR role '${target.role.wire}'",
+            )
+        }
 
         val publicKeySpkiB64 = keyBackend.publicKeySpkiB64()
         val reqBody = JarvisProtocol.encode(
@@ -158,6 +196,7 @@ class PairingStore(
                 deviceName = cleanName,
                 platform = "android",
                 publicKeySpkiB64 = publicKeySpkiB64,
+                role = effectiveRequestedRole.wire,
             ),
         )
         val uri = URI(target.origin)
@@ -191,6 +230,24 @@ class PairingStore(
             throw PairingException("SPKI_PIN_MISMATCH", "Server SPKI pin in exchange response does not match QR pin")
         }
 
+        val serverRole = PairingRole.fromWire(parsed.role)
+        val effectiveRole = when (effectiveRequestedRole) {
+            PairingRole.Client -> PairingRole.Client
+            PairingRole.PhoneBot -> if (serverRole == PairingRole.PhoneBot) PairingRole.PhoneBot else PairingRole.Client
+            PairingRole.Dual -> serverRole
+        }
+        val desktopAllowed = effectiveRole != PairingRole.Client && parsed.phoneBotEnabled
+        val phoneEnabled = if (desktopAllowed) {
+            (enablePhoneBot ?: parsed.phoneBotEnabled) && parsed.phoneBotEnabled
+        } else {
+            false
+        }
+        val effectiveCapabilities = if (desktopAllowed) {
+            parsed.capabilities
+        } else {
+            parsed.capabilities.filterNot { it == "reverse-mcp.v1" }
+        }
+
         val creds = PairingCredentials(
             origin = target.origin,
             hostLabel = formatHostLabel(uri),
@@ -201,12 +258,50 @@ class PairingStore(
             caSpkiPin = PinnedTlsSupport.normalizePin(parsed.caSpkiPin) ?: PinnedTlsSupport.normalizePin(target.caSpkiPin),
             serverPubKeySpkiB64 = parsed.serverPubKeySpkiB64?.takeIf { it.isNotBlank() },
             sessionEpoch = parsed.sessionEpoch.coerceAtLeast(1L),
-            primaryBotId = parsed.primaryBotId?.takeIf { it.isNotBlank() },
-            capabilities = parsed.capabilities,
+            primaryBotId = if (effectiveRole == PairingRole.PhoneBot) null else parsed.primaryBotId?.takeIf { it.isNotBlank() },
+            capabilities = effectiveCapabilities,
             relayUrl = target.relayUrl,
+            role = effectiveRole,
+            phoneBotEnabled = phoneEnabled,
+            desktopPhoneBotAllowed = desktopAllowed,
         )
         saveCredentials(creds)
         creds
+    }
+
+    @Synchronized
+    fun updatePhoneBotEnabled(enabled: Boolean): PairingCredentials? {
+        val current = readCredentials() ?: return null
+        if (current.role == PairingRole.Client) return null
+        val updated = current.copy(phoneBotEnabled = enabled)
+        if (updated != current) {
+            saveCredentials(updated)
+        }
+        return updated
+    }
+
+    @Synchronized
+    fun updateDesktopPhoneBotState(role: PairingRole?, desktopAllowed: Boolean): PairingCredentials? {
+        val current = readCredentials() ?: return null
+        val nextRole = role ?: current.role
+        val nextDesktopAllowed = nextRole != PairingRole.Client && desktopAllowed
+        val nextPhoneEnabled = if (nextRole == PairingRole.Client) false else current.phoneBotEnabled
+        val nextCapabilities = if (nextDesktopAllowed) {
+            if ("reverse-mcp.v1" in current.capabilities) current.capabilities else current.capabilities + "reverse-mcp.v1"
+        } else {
+            current.capabilities.filterNot { it == "reverse-mcp.v1" }
+        }
+        val updated = current.copy(
+            role = nextRole,
+            phoneBotEnabled = nextPhoneEnabled,
+            desktopPhoneBotAllowed = nextDesktopAllowed,
+            capabilities = nextCapabilities,
+            primaryBotId = if (nextRole == PairingRole.PhoneBot) null else current.primaryBotId,
+        )
+        if (updated != current) {
+            saveCredentials(updated)
+        }
+        return updated
     }
 
     @Synchronized
@@ -264,6 +359,9 @@ class PairingStore(
         require(creds.origin.isNotBlank()) { "Pairing origin missing" }
         require(creds.deviceId.isNotBlank()) { "Pairing deviceId missing" }
         require(creds.bearerToken.isNotBlank()) { "Pairing bearerToken missing" }
+        require(creds.role != PairingRole.Client || (!creds.phoneBotEnabled && !creds.desktopPhoneBotAllowed)) {
+            "Client role cannot enable PhoneBot"
+        }
     }
 
     private fun extractErrorCode(body: String): String? = runCatching {
@@ -309,13 +407,15 @@ class PairingStore(
             if (uri.scheme.equals("openbot", ignoreCase = true)) {
                 require(uri.host.equals("pair", ignoreCase = true)) { "Unsupported openbot URI host: ${uri.host}" }
                 val query = parseParams(uri.rawQuery)
+                val fragment = parseParams(uri.rawFragment)
                 val originRaw = query["url"]?.trim().orEmpty()
                 val originUri = parseOriginUri(originRaw)
                 val token = (query["token"] ?: fallbackToken)?.trim().orEmpty()
                 validatePairToken(token)
                 val spki = PinnedTlsSupport.normalizePin(query["spki"] ?: query["spkiPin"] ?: fallbackSpkiPin)
                 val caSpki = PinnedTlsSupport.normalizePin(query["ca_spki"] ?: query["caSpkiPin"] ?: fallbackCaSpkiPin)
-                val relay = validateRelayUrl(query["relay"])
+                val relay = validateRelayUrl(query["relay"] ?: fragment["relay"])
+                val role = PairingRole.fromWire(query["role"] ?: fragment["role"])
                 return PairingTarget(
                     origin = formatOrigin(originUri),
                     host = originUri.host,
@@ -323,6 +423,7 @@ class PairingStore(
                     spkiPin = spki,
                     caSpkiPin = caSpki,
                     relayUrl = relay,
+                    role = role,
                 )
             }
 
@@ -339,6 +440,7 @@ class PairingStore(
                 fragmentParams["ca_spki"] ?: fragmentParams["caSpkiPin"] ?: queryParams["ca_spki"] ?: queryParams["caSpkiPin"] ?: fallbackCaSpkiPin,
             )
             val relay = validateRelayUrl(fragmentParams["relay"] ?: queryParams["relay"])
+            val role = PairingRole.fromWire(fragmentParams["role"] ?: queryParams["role"])
             return PairingTarget(
                 origin = formatOrigin(originUri),
                 host = originUri.host,
@@ -346,6 +448,7 @@ class PairingStore(
                 spkiPin = spki,
                 caSpkiPin = caSpki,
                 relayUrl = relay,
+                role = role,
             )
         }
 

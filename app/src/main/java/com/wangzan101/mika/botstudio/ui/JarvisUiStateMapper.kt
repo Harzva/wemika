@@ -2,6 +2,8 @@ package com.wangzan101.mika.botstudio.ui
 
 import com.wangzan101.mika.botstudio.BotStudioSessionPort
 import com.wangzan101.mika.botstudio.PairingConfig
+import com.wangzan101.mika.botstudio.PairingRole
+import com.wangzan101.mika.core.device.shell.BuiltinShellStatus
 import com.wangzan101.mika.core.frontdesk.DeskStep
 import com.wangzan101.mika.core.frontdesk.DeskTaskPhase
 import com.wangzan101.mika.core.frontdesk.DeskTaskView
@@ -10,6 +12,17 @@ import com.wangzan101.mika.core.personal.BotRosterEntry
 import com.wangzan101.mika.core.personal.ConnectionState
 import com.wangzan101.mika.core.personal.PersonalSessionState
 import com.wangzan101.mika.core.personal.PersonalTask
+import com.wangzan101.mika.settings.AccessibilityState
+import com.wangzan101.mika.settings.Prerequisites
+import com.wangzan101.mika.settings.SystemStatus
+
+enum class PhoneBotBadgeState {
+    Hidden,
+    Active,
+    PausedByPhone,
+    RevokedByDesktop,
+    NeedsPermission,
+}
 
 enum class JarvisHealthBadge {
     Unpaired,
@@ -35,6 +48,9 @@ data class JarvisHeaderUi(
     val hasUnknownOutcome: Boolean,
     val busyTaskCount: Int,
     val pendingApprovalCount: Int,
+    val role: PairingRole = PairingRole.Client,
+    val phoneBotState: PhoneBotBadgeState = PhoneBotBadgeState.Hidden,
+    val isClientEnabled: Boolean = true,
 )
 
 /**
@@ -45,6 +61,7 @@ object JarvisUiStateMapper {
     fun mapHeaderUi(
         state: PersonalSessionState,
         pairing: PairingConfig,
+        phoneControlReady: Boolean = true,
     ): JarvisHeaderUi {
         val activeBot = resolveActiveBot(state)
         val hasSleepWarning = isSleepWarning(state)
@@ -86,6 +103,15 @@ object JarvisUiStateMapper {
 
         val hostLabel = state.hostLabel.ifBlank { pairing.hostLabel }
         val busyTaskCount = state.tasks.count { !it.terminal }
+        val role = if (pairing.paired) pairing.role else PairingRole.Client
+        val isClientEnabled = !pairing.paired || state.isLocalIsolatedMode || role != PairingRole.PhoneBot
+        val phoneBotState = when {
+            state.isLocalIsolatedMode || !pairing.paired || role == PairingRole.Client -> PhoneBotBadgeState.Hidden
+            !pairing.desktopPhoneBotAllowed -> PhoneBotBadgeState.RevokedByDesktop
+            !pairing.phoneBotEnabled -> PhoneBotBadgeState.PausedByPhone
+            !phoneControlReady -> PhoneBotBadgeState.NeedsPermission
+            else -> PhoneBotBadgeState.Active
+        }
 
         return JarvisHeaderUi(
             badge = badge,
@@ -99,8 +125,37 @@ object JarvisUiStateMapper {
             hasUnknownOutcome = hasUnknown,
             busyTaskCount = busyTaskCount,
             pendingApprovalCount = state.pendingApprovals.size,
+            role = role,
+            phoneBotState = phoneBotState,
+            isClientEnabled = isClientEnabled,
         )
     }
+
+    fun isPhoneControlReady(status: SystemStatus?): Boolean {
+        if (status == null) return false
+        return status.sdkInt >= Prerequisites.MIN_SDK &&
+            status.accessibility == AccessibilityState.On &&
+            status.builtinShell == BuiltinShellStatus.Running
+    }
+
+    fun shouldShowPhoneBotOnlyBanner(state: PersonalSessionState, pairing: PairingConfig): Boolean =
+        !state.isLocalIsolatedMode && pairing.paired && pairing.role == PairingRole.PhoneBot
+
+    fun shouldShowPhoneBotPermissionsBanner(
+        state: PersonalSessionState,
+        pairing: PairingConfig,
+        phoneControlReady: Boolean,
+    ): Boolean = !state.isLocalIsolatedMode && pairing.effectivePhoneBotActive && !phoneControlReady
+
+    fun resolveDualModeSelection(clientChecked: Boolean, phoneBotChecked: Boolean): PairingRole? = when {
+        clientChecked && phoneBotChecked -> PairingRole.Dual
+        clientChecked -> PairingRole.Client
+        phoneBotChecked -> PairingRole.PhoneBot
+        else -> null
+    }
+
+    fun shouldShowPermissionChecklist(selectedRole: PairingRole): Boolean =
+        selectedRole != PairingRole.Client
 
     fun resolveActiveBot(state: PersonalSessionState): BotRosterEntry? {
         val targetId = state.activeBotId ?: state.activeBotTarget
@@ -133,7 +188,7 @@ object JarvisUiStateMapper {
     fun shouldShowPopupErrorDialog(systemType: String?, message: String?): Boolean {
         if (message.isNullOrBlank()) return false
         return when (systemType) {
-            "offline_draft", "heartbeat_timeout", BotStudioSessionPort.STATUS_UNKNOWN_OUTCOME -> false
+            "offline_draft", "heartbeat_timeout", "phonebot_only", BotStudioSessionPort.STATUS_UNKNOWN_OUTCOME -> false
             else -> true
         }
     }

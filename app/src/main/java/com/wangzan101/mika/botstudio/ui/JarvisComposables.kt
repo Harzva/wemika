@@ -101,10 +101,12 @@ internal fun JarvisTopBar(
     onTogglePip: () -> Unit,
     onToggleLocalMode: () -> Unit,
     onEmergencyStop: () -> Unit,
+    phoneControlReady: Boolean = true,
+    onTogglePhoneBot: (Boolean) -> Unit = {},
 ) {
     val c = MikaTheme.colors
-    val header = remember(sessionState, pairingConfig) {
-        JarvisUiStateMapper.mapHeaderUi(sessionState, pairingConfig)
+    val header = remember(sessionState, pairingConfig, phoneControlReady) {
+        JarvisUiStateMapper.mapHeaderUi(sessionState, pairingConfig, phoneControlReady)
     }
 
     val (pillBg, pillFg, dotColor) = when (header.badge) {
@@ -178,8 +180,10 @@ internal fun JarvisTopBar(
                 MikaLogo(28.dp, corner = 14.dp)
             }
 
-            // Prominent P0 Emergency Stop when busy or tasks active in Jarvis mode
-            if (!sessionState.isLocalIsolatedMode && (sessionState.isBusy || header.busyTaskCount > 0)) {
+            // Prominent P0 Emergency Stop when busy, tasks active, or wireless PhoneBot active in Jarvis mode
+            if (!sessionState.isLocalIsolatedMode &&
+                (sessionState.isBusy || header.busyTaskCount > 0 || header.phoneBotState == PhoneBotBadgeState.Active)
+            ) {
                 Row(
                     Modifier
                         .heightIn(min = 36.dp)
@@ -203,7 +207,7 @@ internal fun JarvisTopBar(
             }
         }
 
-        // Progressive disclosure secondary strip: Active Bot, 45-Bot Drawer, PiP Switcher, Pair, Local Mode
+        // Progressive disclosure secondary strip: Active Bot, PhoneBot toggle, PiP Switcher, Pair, Local Mode
         Row(
             Modifier
                 .fillMaxWidth()
@@ -211,7 +215,7 @@ internal fun JarvisTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (!sessionState.isLocalIsolatedMode) {
+            if (!sessionState.isLocalIsolatedMode && header.isClientEnabled) {
                 val botLabel = header.activeBot?.let { "@${it.name}" }
                     ?: if (sessionState.bots.isNotEmpty()) "${JarvisUiCopy.ACTION_OPEN_DRAWER} (${sessionState.bots.size})"
                     else JarvisUiCopy.ACTION_OPEN_DRAWER
@@ -221,6 +225,23 @@ internal fun JarvisTopBar(
                     active = header.activeBot != null,
                     tag = "jarvis-bot-drawer-button",
                     onClick = onOpenBotDrawer,
+                )
+            }
+
+            if (header.phoneBotState != PhoneBotBadgeState.Hidden) {
+                val (pbLabel, pbActive, pbTargetEnabled) = when (header.phoneBotState) {
+                    PhoneBotBadgeState.Active -> Triple(JarvisUiCopy.PHONEBOT_STATE_ACTIVE, true, false)
+                    PhoneBotBadgeState.PausedByPhone -> Triple(JarvisUiCopy.PHONEBOT_STATE_PAUSED, false, true)
+                    PhoneBotBadgeState.RevokedByDesktop -> Triple(JarvisUiCopy.PHONEBOT_STATE_REVOKED, false, true)
+                    PhoneBotBadgeState.NeedsPermission -> Triple(JarvisUiCopy.PHONEBOT_STATE_NEEDS_PERM, false, true)
+                    PhoneBotBadgeState.Hidden -> Triple("", false, false)
+                }
+                HeaderActionChip(
+                    icon = MikaIcons.Shield,
+                    label = pbLabel,
+                    active = pbActive,
+                    tag = "jarvis-phonebot-toggle",
+                    onClick = { onTogglePhoneBot(pbTargetEnabled) },
                 )
             }
 
@@ -370,6 +391,9 @@ internal fun JarvisStatusBanners(
     onSwitchToDesktop: () -> Unit,
     onRefresh: () -> Unit,
     onDismissError: () -> Unit,
+    pairingConfig: PairingConfig = PairingConfig(),
+    phoneControlReady: Boolean = true,
+    onOpenPhonePermissions: () -> Unit = {},
 ) {
     val c = MikaTheme.colors
     Column(
@@ -386,6 +410,26 @@ internal fun JarvisStatusBanners(
                 actionLabel = JarvisUiCopy.ACTION_SWITCH_TO_DESKTOP,
                 onAction = onSwitchToDesktop,
                 tag = "jarvis-local-isolated-banner",
+            )
+        }
+        if (JarvisUiStateMapper.shouldShowPhoneBotOnlyBanner(sessionState, pairingConfig)) {
+            BannerCard(
+                bg = c.accentSoft,
+                fg = c.accent,
+                text = JarvisUiCopy.BANNER_PHONEBOT_ONLY,
+                actionLabel = null,
+                onAction = {},
+                tag = "jarvis-phonebot-only-banner",
+            )
+        }
+        if (JarvisUiStateMapper.shouldShowPhoneBotPermissionsBanner(sessionState, pairingConfig, phoneControlReady)) {
+            BannerCard(
+                bg = c.warnSoft,
+                fg = c.warn,
+                text = JarvisUiCopy.BANNER_PHONEBOT_PERMISSIONS,
+                actionLabel = JarvisUiCopy.PHONEBOT_SETUP_ACTION,
+                onAction = onOpenPhonePermissions,
+                tag = "jarvis-phonebot-permissions-banner",
             )
         }
         if (JarvisUiStateMapper.isSleepWarning(sessionState) && !sessionState.isLocalIsolatedMode) {

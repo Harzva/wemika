@@ -712,4 +712,164 @@ class JarvisWsClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun helloOmitsReverseMcpForClientRoleAndSendRoleUpdateStreamsP0WithoutReconnect() = runBlocking {
+        val (server, tls) = BotStudioTestSupport.startTlsMockServer(tempFolder.newFolder("ws_dual_role"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val client = JarvisWsClient(
+            scope = scope,
+            packageName = "com.botstudio.mobile",
+            defaultMcpPort = 8766,
+            heartbeatIntervalMs = 5_000L,
+            heartbeatTimeoutMs = 8_000L,
+            enableE2ee = false,
+        )
+        val serverSockets = CopyOnWriteArrayList<WebSocket>()
+        try {
+            val clientHello = CompletableDeferred<ControlHelloPayload>()
+            val dualHello = CompletableDeferred<ControlHelloPayload>()
+            val roleUpdateOff = CompletableDeferred<JarvisEnvelope>()
+            val roleUpdateOn = CompletableDeferred<JarvisEnvelope>()
+            val wsConnectCount = AtomicInteger(0)
+
+            // Connection 1: Client role (Fail-Closed default)
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", JarvisProtocol.JARVIS_PROTOCOL)
+                    .withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            wsConnectCount.incrementAndGet()
+                            serverSockets.add(webSocket)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val env = JarvisProtocol.decode<JarvisEnvelope>(text)
+                            if (env.type == "control.hello") {
+                                clientHello.complete(JarvisProtocol.decodePayload(env.payload))
+                                webSocket.send(
+                                    JarvisProtocol.encode(
+                                        JarvisEnvelope(
+                                            stream = JarvisProtocol.STREAM_CONTROL,
+                                            priority = 0,
+                                            session_epoch = 1L,
+                                            seq_id = 1L,
+                                            type = "control.hello_ack",
+                                            payload = JarvisProtocol.encodePayload(
+                                                HelloAckPayload(session_epoch = 1L, seq_id = 1L, role = "client", desktop_phonebot_allowed = false),
+                                            ),
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+                    }),
+            )
+
+            // Connection 2: Dual role + live control.role_update P0 frames
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Sec-WebSocket-Protocol", JarvisProtocol.JARVIS_PROTOCOL)
+                    .withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            wsConnectCount.incrementAndGet()
+                            serverSockets.add(webSocket)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val env = JarvisProtocol.decode<JarvisEnvelope>(text)
+                            when (env.type) {
+                                "control.hello" -> {
+                                    dualHello.complete(JarvisProtocol.decodePayload(env.payload))
+                                    webSocket.send(
+                                        JarvisProtocol.encode(
+                                            JarvisEnvelope(
+                                                stream = JarvisProtocol.STREAM_CONTROL,
+                                                priority = 0,
+                                                session_epoch = 2L,
+                                                seq_id = 1L,
+                                                type = "control.hello_ack",
+                                                payload = JarvisProtocol.encodePayload(
+                                                    HelloAckPayload(
+                                                        session_epoch = 2L,
+                                                        seq_id = 1L,
+                                                        role = "dual",
+                                                        client_enabled = true,
+                                                        desktop_phonebot_allowed = true,
+                                                        phonebot_enabled = true,
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    )
+                                }
+                                "control.role_update" -> {
+                                    val payload = JarvisProtocol.decodePayload<ControlRoleUpdatePayload>(env.payload)
+                                    if (!payload.phonebot_enabled) {
+                                        roleUpdateOff.complete(env)
+                                    } else {
+                                        roleUpdateOn.complete(env)
+                                    }
+                                }
+                            }
+                        }
+                    }),
+            )
+
+            // 1. Default Client credentials MUST omit reverse-mcp.v1 and set reverse_mcp.enabled=false.
+            client.start(
+                PairingCredentials(
+                    origin = "https://127.0.0.1:${server.port}",
+                    hostLabel = "127.0.0.1:${server.port}",
+                    deviceId = "device_client_only",
+                    bearerToken = "device_" + "11".repeat(32),
+                    expiresAt = System.currentTimeMillis() + 86_400_000L,
+                    spkiPin = tls.spkiPin,
+                ),
+            )
+            val hello1 = withTimeout(5_000L) { clientHello.await() }
+            assertEquals("client", hello1.role)
+            assertFalse("reverse-mcp.v1" in hello1.capabilities)
+            assertEquals(false, hello1.reverse_mcp?.enabled)
+
+            // 2. Dual active credentials include reverse-mcp.v1 and stream live P0 role updates with zero reconnect.
+            client.start(
+                PairingCredentials(
+                    origin = "https://127.0.0.1:${server.port}",
+                    hostLabel = "127.0.0.1:${server.port}",
+                    deviceId = "device_dual_live",
+                    bearerToken = "device_" + "22".repeat(32),
+                    expiresAt = System.currentTimeMillis() + 86_400_000L,
+                    spkiPin = tls.spkiPin,
+                    role = PairingRole.Dual,
+                    phoneBotEnabled = true,
+                    desktopPhoneBotAllowed = true,
+                ),
+            )
+            val hello2 = withTimeout(5_000L) { dualHello.await() }
+            assertEquals("dual", hello2.role)
+            assertTrue("reverse-mcp.v1" in hello2.capabilities)
+            assertEquals(true, hello2.reverse_mcp?.enabled)
+
+            val connectionsBeforeToggle = wsConnectCount.get()
+            assertTrue(client.sendRoleUpdate(false))
+            val offEnv = withTimeout(5_000L) { roleUpdateOff.await() }
+            assertEquals(JarvisProtocol.STREAM_CONTROL, offEnv.stream)
+            assertEquals(JarvisProtocol.PRIORITY_P0, offEnv.priority)
+            val offPayload = JarvisProtocol.decodePayload<ControlRoleUpdatePayload>(offEnv.payload)
+            assertFalse(offPayload.phonebot_enabled)
+            assertEquals("com.botstudio.mobile", offPayload.package_name)
+            assertEquals(8766, offPayload.default_port)
+
+            assertTrue(client.sendRoleUpdate(true))
+            val onEnv = withTimeout(5_000L) { roleUpdateOn.await() }
+            assertTrue(JarvisProtocol.decodePayload<ControlRoleUpdatePayload>(onEnv.payload).phonebot_enabled)
+            assertEquals("Live role updates must not reconnect WSS", connectionsBeforeToggle, wsConnectCount.get())
+        } finally {
+            client.stop()
+            serverSockets.forEach { runCatching { it.close(1000, "test done") } }
+            scope.cancel()
+            server.shutdown()
+        }
+    }
 }
